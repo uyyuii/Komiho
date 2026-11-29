@@ -77,6 +77,7 @@ import eu.kanade.presentation.reader.OrientationSelectDialog
 import eu.kanade.presentation.reader.ReaderContentOverlay
 import eu.kanade.presentation.reader.ReaderPageActionsDialog
 import eu.kanade.presentation.reader.ReaderPageIndicator
+import eu.kanade.presentation.reader.ReaderStatusBar
 import eu.kanade.presentation.reader.ReadingModeSelectDialog
 import eu.kanade.presentation.reader.appbars.ReaderAppBars
 import eu.kanade.presentation.reader.components.ChapterNavigatorType
@@ -416,6 +417,15 @@ class ReaderActivity : BaseActivity() {
         val showPageNumber by readerPreferences.showPageNumber.collectAsState()
         // Komiho: 页码位置（左下 / 居中 / 右下），仅「显示页码」开启时才会用到。
         val pageNumberPosition by readerPreferences.pageNumberPosition.collectAsState()
+        // Komiho 1.8.8: 阅读器状态栏（时间 / 电量）。
+        val showStatusBar by readerPreferences.showReaderStatusBar.collectAsState()
+        val statusBarAtTop by readerPreferences.readerStatusBarAtTop.collectAsState()
+        val showStatusBarTime by readerPreferences.showStatusBarTime.collectAsState()
+        val showStatusBarBattery by readerPreferences.showStatusBarBattery.collectAsState()
+        val statusBarTimeAlignment by readerPreferences.statusBarTimeAlignment.collectAsState()
+        val statusBarBatteryAlignment by readerPreferences.statusBarBatteryAlignment.collectAsState()
+        val statusBarFontSize by readerPreferences.statusBarFontSize.collectAsState()
+        val statusBarAlpha by readerPreferences.statusBarAlpha.collectAsState()
         val settingsScreenModel = remember {
             ReaderSettingsScreenModel(
                 readerState = viewModel.state,
@@ -454,11 +464,36 @@ class ReaderActivity : BaseActivity() {
                                 else -> Modifier
                             },
                         )
+                        // Komiho 1.8.8: 底部状态栏开启时把页码上抬，避免两者叠在一起。
+                        .then(
+                            if (showStatusBar && !statusBarAtTop) {
+                                Modifier.padding(bottom = (statusBarFontSize + 12).dp)
+                            } else {
+                                Modifier
+                            },
+                        )
                         .navigationBarsPadding(),
                 )
             }
 
             ContentOverlay(state = state)
+
+            // Komiho 1.8.8: 菜单隐藏时才画状态栏——菜单展开时顶部/底部是 ReaderTopBar /
+            // ReaderBottomBar 的地盘，叠上去会互相遮挡。
+            if (!state.menuVisible && showStatusBar) {
+                ReaderStatusBar(
+                    atTop = statusBarAtTop,
+                    showTime = showStatusBarTime,
+                    showBattery = showStatusBarBattery,
+                    timeAlignment = statusBarTimeAlignment,
+                    batteryAlignment = statusBarBatteryAlignment,
+                    fontSize = statusBarFontSize,
+                    alpha = statusBarAlpha,
+                    modifier = Modifier.align(
+                        if (statusBarAtTop) Alignment.TopCenter else Alignment.BottomCenter,
+                    ),
+                )
+            }
 
             AppBars(state = state)
         }

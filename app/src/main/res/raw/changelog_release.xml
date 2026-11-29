@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.8.8" changeDate="November 29,2026">
+        <changelogtext>[b]Komiho 1.8.8[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 阅读器状态栏：显示当前时间与电量，支持顶部/底部、左中右位置、字号与透明度调节（默认关闭，在「阅读器设置 → 常规 → 状态栏」开启）</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.8.7" changeDate="November 27,2026">
         <changelogtext>[b]Komiho 1.8.7[/b]</changelogtext>
         <changelogtext>[b]修复[/b] 从最近阅读或历史续读时书架封面一闪而过：先进入阅读器，关闭后再定位到书所在目录</changelogtext>

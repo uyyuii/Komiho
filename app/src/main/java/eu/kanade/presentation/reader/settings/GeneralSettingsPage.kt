@@ -16,6 +16,7 @@ import eu.kanade.tachiyomi.util.system.hasDisplayCutout
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.components.CheckboxItem
+import tachiyomi.presentation.core.components.HeadingItem
 import tachiyomi.presentation.core.components.SettingsChipRow
 import tachiyomi.presentation.core.components.SliderItem
 import tachiyomi.presentation.core.i18n.pluralStringResource
@@ -200,5 +201,87 @@ internal fun ColumnScope.GeneralPage(screenModel: ReaderSettingsScreenModel) {
         label = stringResource(SYMR.strings.auto_webtoon_mode),
         pref = screenModel.preferences.useAutoWebtoon,
     )
+    // SY <--
+
+    // SY --> Komiho 1.8.8: 阅读器状态栏（时间 / 电量）。
+    HeadingItem(MR.strings.reader_status_bar_heading)
+    CheckboxItem(
+        label = stringResource(MR.strings.pref_reader_status_bar_enabled),
+        pref = screenModel.preferences.showReaderStatusBar,
+    )
+    val showStatusBar by screenModel.preferences.showReaderStatusBar.collectAsState()
+    if (showStatusBar) {
+        val atTop by screenModel.preferences.readerStatusBarAtTop.collectAsState()
+        SettingsChipRow(MR.strings.reader_status_bar_edge) {
+            listOf(
+                true to MR.strings.reader_status_bar_top,
+                false to MR.strings.reader_status_bar_bottom,
+            ).forEach { (top, label) ->
+                FilterChip(
+                    selected = atTop == top,
+                    onClick = { screenModel.preferences.readerStatusBarAtTop.set(top) },
+                    label = { Text(stringResource(label)) },
+                )
+            }
+        }
+
+        CheckboxItem(
+            label = stringResource(MR.strings.pref_reader_status_bar_show_time),
+            pref = screenModel.preferences.showStatusBarTime,
+        )
+        CheckboxItem(
+            label = stringResource(MR.strings.pref_reader_status_bar_show_battery),
+            pref = screenModel.preferences.showStatusBarBattery,
+        )
+
+        val showTime by screenModel.preferences.showStatusBarTime.collectAsState()
+        val showBattery by screenModel.preferences.showStatusBarBattery.collectAsState()
+        if (showTime) {
+            val timeAlign by screenModel.preferences.statusBarTimeAlignment.collectAsState()
+            SettingsChipRow(MR.strings.pref_reader_status_bar_time_align) {
+                ReaderPreferences.StatusBarAlignment.entries.forEach { align ->
+                    FilterChip(
+                        selected = timeAlign == align,
+                        onClick = { screenModel.preferences.statusBarTimeAlignment.set(align) },
+                        label = { Text(stringResource(align.titleRes)) },
+                    )
+                }
+            }
+        }
+        if (showBattery) {
+            val batteryAlign by screenModel.preferences.statusBarBatteryAlignment.collectAsState()
+            SettingsChipRow(MR.strings.pref_reader_status_bar_battery_align) {
+                ReaderPreferences.StatusBarAlignment.entries.forEach { align ->
+                    FilterChip(
+                        selected = batteryAlign == align,
+                        onClick = { screenModel.preferences.statusBarBatteryAlignment.set(align) },
+                        label = { Text(stringResource(align.titleRes)) },
+                    )
+                }
+            }
+        }
+
+        val fontSizePref = screenModel.preferences.statusBarFontSize
+        val fontSize by fontSizePref.collectAsState()
+        SliderItem(
+            label = stringResource(MR.strings.pref_reader_status_bar_font_size),
+            value = fontSize,
+            valueRange = 8..24,
+            steps = 8,
+            valueString = "$fontSize sp",
+            onChange = { fontSizePref.set(it) },
+        )
+
+        val alphaPref = screenModel.preferences.statusBarAlpha
+        val alpha by alphaPref.collectAsState()
+        SliderItem(
+            label = stringResource(MR.strings.pref_reader_status_bar_alpha),
+            value = alpha,
+            valueRange = 20..100,
+            steps = 8,
+            valueString = "$alpha%",
+            onChange = { alphaPref.set(it) },
+        )
+    }
     // SY <--
 }

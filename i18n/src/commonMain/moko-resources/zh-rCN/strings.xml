@@ -138,6 +138,21 @@
     <string name="page_number_position_left">左下</string>
     <string name="page_number_position_center">居中</string>
     <string name="page_number_position_right">右下</string>
+    <!-- Komiho 1.8.8: 阅读器状态栏 -->
+    <string name="reader_status_bar_heading">状态栏</string>
+    <string name="pref_reader_status_bar_enabled">显示状态栏</string>
+    <string name="reader_status_bar_edge">显示位置</string>
+    <string name="reader_status_bar_top">顶部</string>
+    <string name="reader_status_bar_bottom">底部</string>
+    <string name="pref_reader_status_bar_show_time">显示当前时间</string>
+    <string name="pref_reader_status_bar_show_battery">显示电池电量</string>
+    <string name="pref_reader_status_bar_time_align">时间位置</string>
+    <string name="pref_reader_status_bar_battery_align">电量位置</string>
+    <string name="reader_status_align_left">左</string>
+    <string name="reader_status_align_center">中</string>
+    <string name="reader_status_align_right">右</string>
+    <string name="pref_reader_status_bar_font_size">字体大小</string>
+    <string name="pref_reader_status_bar_alpha">透明度</string>
     <string name="pref_crop_borders">裁剪边缘</string>
     <string name="pref_crop_borders_aggressive">深度裁剪边缘</string>
     <string name="pref_custom_brightness">自定义亮度</string>

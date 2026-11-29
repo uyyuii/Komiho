@@ -115,6 +115,21 @@
     <string name="pref_fullscreen">全螢幕</string>
     <string name="pref_double_tap_anim_speed">輕觸兩下動畫速度</string>
     <string name="pref_show_page_number">顯示頁碼</string>
+    <!-- Komiho 1.8.8: 閱讀器狀態列 -->
+    <string name="reader_status_bar_heading">狀態列</string>
+    <string name="pref_reader_status_bar_enabled">顯示狀態列</string>
+    <string name="reader_status_bar_edge">顯示位置</string>
+    <string name="reader_status_bar_top">頂部</string>
+    <string name="reader_status_bar_bottom">底部</string>
+    <string name="pref_reader_status_bar_show_time">顯示目前時間</string>
+    <string name="pref_reader_status_bar_show_battery">顯示電池電量</string>
+    <string name="pref_reader_status_bar_time_align">時間位置</string>
+    <string name="pref_reader_status_bar_battery_align">電量位置</string>
+    <string name="reader_status_align_left">左</string>
+    <string name="reader_status_align_center">中</string>
+    <string name="reader_status_align_right">右</string>
+    <string name="pref_reader_status_bar_font_size">字型大小</string>
+    <string name="pref_reader_status_bar_alpha">透明度</string>
     <string name="pref_custom_brightness">自訂亮度</string>
     <string name="pref_custom_color_filter">色彩濾鏡</string>
     <string name="pref_keep_screen_on">保持螢幕恆亮</string>

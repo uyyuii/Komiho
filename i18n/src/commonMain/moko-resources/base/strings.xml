@@ -440,6 +440,21 @@
     <string name="page_number_position_left">Left</string>
     <string name="page_number_position_center">Center</string>
     <string name="page_number_position_right">Right</string>
+    <!-- Komiho 1.8.8: reader status bar -->
+    <string name="reader_status_bar_heading">Status bar</string>
+    <string name="pref_reader_status_bar_enabled">Show status bar</string>
+    <string name="reader_status_bar_edge">Position</string>
+    <string name="reader_status_bar_top">Top</string>
+    <string name="reader_status_bar_bottom">Bottom</string>
+    <string name="pref_reader_status_bar_show_time">Show time</string>
+    <string name="pref_reader_status_bar_show_battery">Show battery level</string>
+    <string name="pref_reader_status_bar_time_align">Time position</string>
+    <string name="pref_reader_status_bar_battery_align">Battery position</string>
+    <string name="reader_status_align_left">Left</string>
+    <string name="reader_status_align_center">Center</string>
+    <string name="reader_status_align_right">Right</string>
+    <string name="pref_reader_status_bar_font_size">Font size</string>
+    <string name="pref_reader_status_bar_alpha">Opacity</string>
     <string name="pref_vertical_navigator">Use vertical chapter navigator in</string>
     <string name="pref_vertical_navigator_height">Vertical navigator height</string>
     <string name="pref_webtoon_vertical_navigator_on_left">Place vertical navigator on the left side</string>

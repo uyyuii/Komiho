@@ -1,5 +1,9 @@
 # Komiho Changelog
 
+## v1.8.8 (2026-11-29)
+
+- Added reader status bar: shows the current time and battery level, at the top or bottom of the screen. Time and battery each have their own left/center/right position, with adjustable font size and opacity (off by default; enable under Reader settings → General → Status bar)
+
 ## v1.8.7 (2026-11-27)
 
 - Fixed bookshelf cover flashing when resuming from Recent/History: the reader now opens first, and the folder navigation is applied only after the reader closes

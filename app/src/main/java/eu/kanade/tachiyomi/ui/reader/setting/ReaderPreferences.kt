@@ -106,6 +106,30 @@ class ReaderPreferences(
     val pageNumberPosition: Preference<PageNumberPosition> =
         preferenceStore.getEnum("pref_page_number_position", PageNumberPosition.CENTER)
 
+    // SY --> Komiho 1.8.8: 阅读器状态栏（时间 / 电量）。
+    // 默认关闭，不打扰既有用户；开启后仅在菜单隐藏时绘制，避免与顶栏/底栏重叠。
+    val showReaderStatusBar: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_reader_status_bar_enabled", false)
+    /** true = 屏幕顶部，false = 屏幕底部。 */
+    val readerStatusBarAtTop: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_reader_status_bar_at_top", true)
+    val showStatusBarTime: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_reader_status_bar_show_time", true)
+    val showStatusBarBattery: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_reader_status_bar_show_battery", true)
+    /** 时间 / 电量各自在左中右哪个位置；同一位置的项并排显示。 */
+    val statusBarTimeAlignment: Preference<StatusBarAlignment> =
+        preferenceStore.getEnum("pref_reader_status_bar_time_align", StatusBarAlignment.RIGHT)
+    val statusBarBatteryAlignment: Preference<StatusBarAlignment> =
+        preferenceStore.getEnum("pref_reader_status_bar_battery_align", StatusBarAlignment.LEFT)
+    /** 字号（sp），范围 8..24。 */
+    val statusBarFontSize: Preference<Int> =
+        preferenceStore.getInt("pref_reader_status_bar_font_size", 12)
+    /** 不透明度（0..100），100 = 完全不透明。 */
+    val statusBarAlpha: Preference<Int> =
+        preferenceStore.getInt("pref_reader_status_bar_alpha", 80)
+    // SY <--
+
     val verticalNavigator: Preference<Set<ReadingMode>> = preferenceStore.getEnumSet(
         "pref_vertical_navigator",
         emptySet(),
@@ -538,6 +562,13 @@ class ReaderPreferences(
         LEFT(MR.strings.page_number_position_left),
         CENTER(MR.strings.page_number_position_center),
         RIGHT(MR.strings.page_number_position_right),
+    }
+
+    /** Komiho 1.8.8: 状态栏信息的水平位置（左 / 中 / 右）。 */
+    enum class StatusBarAlignment(val titleRes: StringResource) {
+        LEFT(MR.strings.reader_status_align_left),
+        CENTER(MR.strings.reader_status_align_center),
+        RIGHT(MR.strings.reader_status_align_right),
     }
 
     enum class TappingInvertMode(

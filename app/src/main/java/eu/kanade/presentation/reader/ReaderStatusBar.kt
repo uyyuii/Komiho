@@ -10,8 +10,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -109,17 +110,7 @@ internal fun ReaderStatusBar(
             .fillMaxWidth()
             // 顶部让开系统状态栏（含刘海）；底部让开导航栏。全屏模式下 insets 为 0，
             // 固定 8dp 内边距保证不贴死屏幕边缘 / 圆角。
-            .then(
-                if (atTop) {
-                    Modifier.windowInsetsPadding(
-                        androidx.compose.foundation.layout.WindowInsets.statusBars,
-                    )
-                } else {
-                    Modifier.windowInsetsPadding(
-                        androidx.compose.foundation.layout.WindowInsets.navigationBars,
-                    )
-                },
-            )
+            .then(if (atTop) Modifier.statusBarsPadding() else Modifier.navigationBarsPadding())
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
         Row(

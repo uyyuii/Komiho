@@ -432,15 +432,25 @@ class ReaderActivity : BaseActivity() {
         val showPageNumber by readerPreferences.showPageNumber.collectAsState()
         // Komiho: 页码位置（左下 / 居中 / 右下），仅「显示页码」开启时才会用到。
         val pageNumberPosition by readerPreferences.pageNumberPosition.collectAsState()
-        // Komiho 1.8.8: 阅读器状态栏（时间 / 电量）。
+        // Komiho 1.8.8: 阅读器状态栏（1.9.0 起含页码 / 时间 / 电量，顺序可调）。
         val showStatusBar by readerPreferences.showReaderStatusBar.collectAsState()
         val statusBarAtTop by readerPreferences.readerStatusBarAtTop.collectAsState()
-        val showStatusBarTime by readerPreferences.showStatusBarTime.collectAsState()
-        val showStatusBarBattery by readerPreferences.showStatusBarBattery.collectAsState()
+        val statusBarItemsRaw by readerPreferences.statusItems.collectAsState()
+        val statusBarItems = remember(statusBarItemsRaw) {
+            ReaderPreferences.parseStatusItems(statusBarItemsRaw)
+        }
+        // 页码并入状态栏时，ReaderPageIndicator 让位，避免显示两遍。
+        val pageInStatusBar = showPageNumber && ReaderPreferences.StatusItem.PAGE_NUMBER in statusBarItems
         val statusBarTimeAlignment by readerPreferences.statusBarTimeAlignment.collectAsState()
         val statusBarBatteryAlignment by readerPreferences.statusBarBatteryAlignment.collectAsState()
         val statusBarFontSize by readerPreferences.statusBarFontSize.collectAsState()
         val statusBarAlpha by readerPreferences.statusBarAlpha.collectAsState()
+        // 页码在状态栏中的位置复用「页码位置」设置（左下 / 居中 / 右下）。
+        val statusBarPageAlignment = when (pageNumberPosition) {
+            ReaderPreferences.PageNumberPosition.LEFT -> ReaderPreferences.StatusBarAlignment.LEFT
+            ReaderPreferences.PageNumberPosition.RIGHT -> ReaderPreferences.StatusBarAlignment.RIGHT
+            else -> ReaderPreferences.StatusBarAlignment.CENTER
+        }
         val settingsScreenModel = remember {
             ReaderSettingsScreenModel(
                 readerState = viewModel.state,
@@ -450,7 +460,7 @@ class ReaderActivity : BaseActivity() {
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            if (!state.menuVisible && showPageNumber) {
+            if (!state.menuVisible && showPageNumber && !pageInStatusBar) {
                 // Komiho: 页码位置可配（默认居中）。用 AbsoluteAlignment 表达「物理左右」，
                 // 不随排版方向（RTL 日漫）翻转 —— 设置项写的是「左下 / 右下」。
                 val indicatorAlignment: Alignment = when (pageNumberPosition) {
@@ -496,12 +506,20 @@ class ReaderActivity : BaseActivity() {
             // Komiho 1.8.8: 菜单隐藏时才画状态栏——菜单展开时顶部/底部是 ReaderTopBar /
             // ReaderBottomBar 的地盘，叠上去会互相遮挡。
             if (!state.menuVisible && showStatusBar) {
+                // 页码项尊重「显示页码」总开关：关掉时即使 chip 里勾了也不画。
+                val itemsToRender = if (showPageNumber) {
+                    statusBarItems
+                } else {
+                    statusBarItems.filter { it != ReaderPreferences.StatusItem.PAGE_NUMBER }
+                }
                 ReaderStatusBar(
+                    currentPage = state.currentPage,
+                    totalPages = state.totalPages,
+                    items = itemsToRender,
                     atTop = statusBarAtTop,
-                    showTime = showStatusBarTime,
-                    showBattery = showStatusBarBattery,
                     timeAlignment = statusBarTimeAlignment,
                     batteryAlignment = statusBarBatteryAlignment,
+                    pageAlignment = statusBarPageAlignment,
                     fontSize = statusBarFontSize,
                     alpha = statusBarAlpha,
                     modifier = Modifier.align(

@@ -31,51 +31,59 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences.StatusItem
 import kotlinx.coroutines.delay
 import java.util.Date
 
 /**
- * Komiho 1.8.8: 阅读器状态栏 —— 在漫画页面上叠加当前时间与电池电量。
+ * Komiho 1.9.0: 阅读器状态栏 —— 在漫画页面上叠加页码 / 时间 / 电量。
  *
- * 时间 / 电量各自可选左中右，同一位置的按「时间、电量」顺序并排；整体位于顶部或底部。
- * 文字沿用 [ReaderPageIndicator] 的双层描边方案，保证在任意漫画底色上可读；
- * 透明度直接作用在文字颜色上（不动 alpha 之外的绘制），不影响页面本身。
+ * 显示哪些项、以及项之间的顺序，由 [items] 决定（上游 1.9.0 的「顺序可调」）：
+ * 同一水平位置（左 / 中 / 右）有多个项时，按 [items] 的顺序从左到右排列。
+ * 每种项落在左 / 中 / 右哪一槽位仍由 fork 的独立偏好决定（页码复用 pageNumberPosition），
+ * 整体位于顶部或底部；字号与透明度可调。
  *
+ * 文字沿用 [ReaderPageIndicator] 的双层描边方案，保证在任意漫画底色上可读。
  * 只在菜单隐藏时挂载（由调用方控制），避免与 ReaderTopBar / ReaderBottomBar 重叠。
  */
 @Composable
 internal fun ReaderStatusBar(
+    currentPage: Int,
+    totalPages: Int,
+    items: List<StatusItem>,
     atTop: Boolean,
-    showTime: Boolean,
-    showBattery: Boolean,
     timeAlignment: ReaderPreferences.StatusBarAlignment,
     batteryAlignment: ReaderPreferences.StatusBarAlignment,
+    pageAlignment: ReaderPreferences.StatusBarAlignment,
     fontSize: Int,
     alpha: Int,
     modifier: Modifier = Modifier,
 ) {
-    if (!showTime && !showBattery) return
+    if (items.isEmpty()) return
+
+    val wantClock = StatusItem.CLOCK in items
+    val wantBattery = StatusItem.BATTERY in items
 
     val context = LocalContext.current
     var timeText by remember { mutableStateOf("") }
     var batteryText by remember { mutableStateOf("") }
 
-    // 分钟级显示，15 秒刷新一次即可覆盖跨分钟边界；不用 1 秒避免不必要的重组。
-    LaunchedEffect(showTime) {
-        if (!showTime) {
+    // 分钟级显示，对齐到整分钟刷新，覆盖跨分钟边界且尽量少重组。
+    LaunchedEffect(wantClock) {
+        if (!wantClock) {
             timeText = ""
             return@LaunchedEffect
         }
         val formatter = DateFormat.getTimeFormat(context)
         while (true) {
             timeText = runCatching { formatter.format(Date()).toString() }.getOrDefault("")
-            delay(15_000L)
+            delay(60_000L - (System.currentTimeMillis() % 60_000L))
         }
     }
 
     // ACTION_BATTERY_CHANGED 是 sticky 广播，不需要任何权限；动态注册还能跟随充电状态更新。
-    DisposableEffect(showBattery) {
-        if (!showBattery) {
+    DisposableEffect(wantBattery) {
+        if (!wantBattery) {
             batteryText = ""
             onDispose {}
         } else {
@@ -90,6 +98,28 @@ internal fun ReaderStatusBar(
             // 某些机型 sticky 广播不会立即回调，主动取一次避免开头空白。
             appContext.registerReceiver(null, filter)?.let { batteryText = formatBatteryPercent(it) }
             onDispose { runCatching { appContext.unregisterReceiver(receiver) } }
+        }
+    }
+
+    val pageText = if (StatusItem.PAGE_NUMBER in items && currentPage > 0 && totalPages > 0) {
+        "$currentPage / $totalPages"
+    } else {
+        ""
+    }
+
+    // 每项最终文本：未就绪的项不占位（时间/电量首帧可能为空）。
+    val textOf: (StatusItem) -> String = { item ->
+        when (item) {
+            StatusItem.PAGE_NUMBER -> pageText
+            StatusItem.BATTERY -> batteryText
+            StatusItem.CLOCK -> timeText
+        }
+    }
+    val alignmentOf: (StatusItem) -> ReaderPreferences.StatusBarAlignment = { item ->
+        when (item) {
+            StatusItem.PAGE_NUMBER -> pageAlignment
+            StatusItem.BATTERY -> batteryAlignment
+            StatusItem.CLOCK -> timeAlignment
         }
     }
 
@@ -113,37 +143,20 @@ internal fun ReaderStatusBar(
             .then(if (atTop) Modifier.statusBarsPadding() else Modifier.navigationBarsPadding())
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
-        Row(
-            modifier = Modifier.align(Alignment.CenterStart),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (showTime && timeAlignment == ReaderPreferences.StatusBarAlignment.LEFT) {
-                StatusText(timeText, style, strokeStyle)
+        ReaderPreferences.StatusBarAlignment.entries.forEach { slot ->
+            val rowAlignment = when (slot) {
+                ReaderPreferences.StatusBarAlignment.LEFT -> Alignment.CenterStart
+                ReaderPreferences.StatusBarAlignment.CENTER -> Alignment.Center
+                ReaderPreferences.StatusBarAlignment.RIGHT -> Alignment.CenterEnd
             }
-            if (showBattery && batteryAlignment == ReaderPreferences.StatusBarAlignment.LEFT) {
-                StatusText(batteryText, style, strokeStyle)
-            }
-        }
-        Row(
-            modifier = Modifier.align(Alignment.Center),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (showTime && timeAlignment == ReaderPreferences.StatusBarAlignment.CENTER) {
-                StatusText(timeText, style, strokeStyle)
-            }
-            if (showBattery && batteryAlignment == ReaderPreferences.StatusBarAlignment.CENTER) {
-                StatusText(batteryText, style, strokeStyle)
-            }
-        }
-        Row(
-            modifier = Modifier.align(Alignment.CenterEnd),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (showTime && timeAlignment == ReaderPreferences.StatusBarAlignment.RIGHT) {
-                StatusText(timeText, style, strokeStyle)
-            }
-            if (showBattery && batteryAlignment == ReaderPreferences.StatusBarAlignment.RIGHT) {
-                StatusText(batteryText, style, strokeStyle)
+            Row(
+                modifier = Modifier.align(rowAlignment),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // items 的顺序即同一槽位内的显示顺序。
+                items.filter { alignmentOf(it) == slot }.forEach { item ->
+                    StatusText(textOf(item), style, strokeStyle)
+                }
             }
         }
     }

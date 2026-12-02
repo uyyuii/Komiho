@@ -128,6 +128,13 @@ class ReaderPreferences(
     /** 不透明度（0..100），100 = 完全不透明。 */
     val statusBarAlpha: Preference<Int> =
         preferenceStore.getInt("pref_reader_status_bar_alpha", 80)
+    /**
+     * Komiho 1.9.0（同步上游状态栏「顺序可调」）：逗号分隔的 [StatusItem] 名字，列表顺序即显示顺序。
+     * 默认「时间、电量」——与 1.8.8 既有行为一致；老用户升级后不需要重新勾选。
+     * 页码项由 [showPageNumber] 独立控制，加入这里表示把页码并进本状态栏（此时 ReaderPageIndicator 让位）。
+     */
+    val statusItems: Preference<String> =
+        preferenceStore.getString("pref_reader_status_items", "CLOCK,BATTERY")
     // SY <--
 
     val verticalNavigator: Preference<Set<ReadingMode>> = preferenceStore.getEnumSet(
@@ -571,6 +578,16 @@ class ReaderPreferences(
         RIGHT(MR.strings.reader_status_align_right),
     }
 
+    /**
+     * Komiho 1.9.0: 状态栏可显示的信息项。选中项列表的**顺序即显示顺序**
+     * （同一位置多个项时按此顺序从左到右），见 [ReaderPreferences.statusItems]。
+     */
+    enum class StatusItem(val titleRes: StringResource) {
+        PAGE_NUMBER(MR.strings.pref_status_item_page),
+        BATTERY(MR.strings.pref_status_item_battery),
+        CLOCK(MR.strings.pref_status_item_clock),
+    }
+
     enum class TappingInvertMode(
         val titleRes: StringResource,
         val shouldInvertHorizontal: Boolean = false,
@@ -695,6 +712,16 @@ class ReaderPreferences(
         const val WEBTOON_PADDING_MAX = 25
 
         const val MILLI_CONVERSION = 100
+
+        /** 解析状态栏项列表：保序、去重、丢弃未知名字（插件/旧版本残留）。 */
+        fun parseStatusItems(raw: String): List<StatusItem> =
+            raw.split(',')
+                .mapNotNull { name -> StatusItem.entries.firstOrNull { it.name == name.trim() } }
+                .distinct()
+
+        /** 把选中项编码回偏好值；顺序即显示顺序。 */
+        fun encodeStatusItems(items: List<StatusItem>): String =
+            items.joinToString(",") { it.name }
 
         // MihonSY -->
         const val WEBTOON_TAP_SCROLL_DISTANCE_DEFAULT = 1 // 0 = half, 1 = 3/4, 2 = full

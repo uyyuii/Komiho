@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences.StatusItem
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderSettingsScreenModel
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
 import eu.kanade.tachiyomi.util.system.hasDisplayCutout
@@ -225,18 +226,12 @@ internal fun ColumnScope.GeneralPage(screenModel: ReaderSettingsScreenModel) {
             }
         }
 
-        CheckboxItem(
-            label = stringResource(MR.strings.pref_reader_status_bar_show_time),
-            pref = screenModel.preferences.showStatusBarTime,
-        )
-        CheckboxItem(
-            label = stringResource(MR.strings.pref_reader_status_bar_show_battery),
-            pref = screenModel.preferences.showStatusBarBattery,
-        )
-
-        val showTime by screenModel.preferences.showStatusBarTime.collectAsState()
-        val showBattery by screenModel.preferences.showStatusBarBattery.collectAsState()
-        if (showTime) {
+        // Komiho 1.9.0（同步上游）：页码 / 电量 / 时间的勾选与顺序统一由 chip 行管理。
+        // 已选项按点击顺序排列，即状态栏内的显示顺序；取消再选可调整顺序。
+        ReaderStatusItemsChipRow(preferences = screenModel.preferences)
+        val statusItems by screenModel.preferences.statusItems.collectAsState()
+        val selectedItems = remember(statusItems) { ReaderPreferences.parseStatusItems(statusItems) }
+        if (StatusItem.CLOCK in selectedItems) {
             val timeAlign by screenModel.preferences.statusBarTimeAlignment.collectAsState()
             SettingsChipRow(MR.strings.pref_reader_status_bar_time_align) {
                 ReaderPreferences.StatusBarAlignment.entries.forEach { align ->
@@ -248,7 +243,7 @@ internal fun ColumnScope.GeneralPage(screenModel: ReaderSettingsScreenModel) {
                 }
             }
         }
-        if (showBattery) {
+        if (StatusItem.BATTERY in selectedItems) {
             val batteryAlign by screenModel.preferences.statusBarBatteryAlignment.collectAsState()
             SettingsChipRow(MR.strings.pref_reader_status_bar_battery_align) {
                 ReaderPreferences.StatusBarAlignment.entries.forEach { align ->

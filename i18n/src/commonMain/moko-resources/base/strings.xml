@@ -453,6 +453,9 @@
     <string name="reader_status_align_left">Left</string>
     <string name="reader_status_align_center">Center</string>
     <string name="reader_status_align_right">Right</string>
+    <string name="pref_status_item_page">Page</string>
+    <string name="pref_status_item_battery">Battery</string>
+    <string name="pref_status_item_clock">Time</string>
     <string name="pref_reader_status_bar_font_size">Font size</string>
     <string name="pref_reader_status_bar_alpha">Opacity</string>
     <string name="pref_vertical_navigator">Use vertical chapter navigator in</string>

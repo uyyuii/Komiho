@@ -29,3 +29,7 @@ app/.cxx/
 # Komiho: 本地文档与设计稿不入库
 docs/
 sync_*_design.html
+gh_token_tmp.txt
+download_apk_api.py
+download_apk_fixed.py
+stage_workflow.yml

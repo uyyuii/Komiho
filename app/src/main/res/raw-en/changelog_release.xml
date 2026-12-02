@@ -6,6 +6,14 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.0" changeDate="December 2, 2026">
+        <changelogtext>[b]Komiho 1.9.0[/b]</changelogtext>
+        <changelogtext>[b]Added[/b] 115 cloud drive source (direct OpenAPI) with browse, search and sort; chapters and reading progress are synced</changelogtext>
+        <changelogtext>[b]Added[/b] Page number and adjustable item order in the reader status bar; selection order becomes display order, with the existing placement/alignment/size/opacity settings preserved</changelogtext>
+        <changelogtext>[b]Optimized[/b] Confirmation before opening large remote files (WebDAV / 115); declining suppresses the prompt for 60 seconds, threshold configurable in Settings - Storage</changelogtext>
+        <changelogtext>[b]Optimized[/b] Fit-screen auto-zoom now targets spread scans only (1.4~1.55), no longer magnifying single-page landscape images</changelogtext>
+        <changelogtext>[b]Fixed[/b] CPU enhancement tiers wrongly marked as skipped; synced upstream screen-off progress push and remote progress following</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.8.8" changeDate="November 29, 2026">
         <changelogtext>[b]Komiho 1.8.8[/b]</changelogtext>
         <changelogtext>[b]Added[/b] Reader status bar: current time and battery level, top/bottom placement, per-item left/center/right position, adjustable font size and opacity (off by default)</changelogtext>

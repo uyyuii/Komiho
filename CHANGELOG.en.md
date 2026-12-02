@@ -1,5 +1,14 @@
 # Komiho Changelog
 
+## v1.9.0 (2026-12-02)
+
+- Added 115 cloud drive source (direct OpenAPI): browse, search and sort files; chapters and reading progress are synced
+- Added page number to the reader status bar plus adjustable item order: page/battery/clock can be toggled and shown in one line, with selection order as display order. The existing top/bottom, per-item left/center/right position, font size and opacity settings are preserved
+- Optimized remote large-file handling (WebDAV / 115): a confirmation prompt appears before caching files above a threshold; declining suppresses the prompt for 60 seconds, and the threshold is configurable under Settings - Storage
+- Optimized pager fit-screen zoom: auto-zoom now targets spread scans only (aspect ratio tightened to 1.4~1.55), so single-page 16:9 landscape images are no longer magnified by mistake
+- Fixed CPU enhancement tiers being wrongly marked as skipped: CPU resampling and E-Ink-converted CPU tiers now record timing and show the status badge correctly
+- Synced upstream 1.9.0 progress push while screen-off and remote progress following
+
 ## v1.8.8 (2026-11-29)
 
 - Added reader status bar: shows the current time and battery level, at the top or bottom of the screen. Time and battery each have their own left/center/right position, with adjustable font size and opacity (off by default; enable under Reader settings → General → Status bar)

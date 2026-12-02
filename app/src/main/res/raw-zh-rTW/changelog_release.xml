@@ -5,6 +5,14 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.0" changeDate="December 2, 2026">
+        <changelogtext>[b]Komiho 1.9.0[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 115 雲端硬碟來源（OpenAPI 直連），支援瀏覽、搜尋、排序，章節與閱讀進度納入同步</changelogtext>
+        <changelogtext>[b]新增[/b] 閱讀器狀態列加入頁碼與順序調整：頁碼/電量/時間勾選順序即顯示順序，保留頂部/底部、左中右、字型大小與透明度設定</changelogtext>
+        <changelogtext>[b]優化[/b] 遠端大檔案開啟前確認機制（WebDAV / 115），拒絕後 60 秒內不再詢問，閾值可於「設定 - 儲存」調整</changelogtext>
+        <changelogtext>[b]優化[/b] 適應螢幕自動放大改為僅針對跨頁掃描（1.4~1.55），不再誤放大單頁橫圖</changelogtext>
+        <changelogtext>[b]修復[/b] 圖像增強 CPU 檔被誤判為跳過；同步上游息屏推送進度與跟隨遠端進度</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.8.8" changeDate="November 29, 2026">
         <changelogtext>[b]Komiho 1.8.8[/b]</changelogtext>
         <changelogtext>[b]新增[/b] 閱讀器狀態列：顯示目前時間與電量，支援頂部/底部、左中右位置、字型大小與透明度（預設關閉，於「閱讀器設定 → 一般 → 狀態列」開啟）</changelogtext>

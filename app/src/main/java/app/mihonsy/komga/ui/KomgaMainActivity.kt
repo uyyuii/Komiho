@@ -1571,6 +1571,7 @@ private fun KomgaMainScreen(
                         onAddFolder = { shelfId ->
                             pendingShelfTargetId = shelfId
                             currentTab = MainTab.Browse.ordinal
+                            Toast.makeText(context, "长按要加入的文件夹，选「添加至书架（含子目录）」", Toast.LENGTH_LONG).show()
                         },
                     )
                     MainTab.Continue -> NewContinueTab(

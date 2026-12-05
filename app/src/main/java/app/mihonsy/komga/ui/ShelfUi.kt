@@ -629,13 +629,19 @@ internal fun ShelfPickFolderDialog(
     onDismiss: () -> Unit,
     onDone: () -> Unit,
 ) {
-    ShelfPickDialog(bookKeys = listOf(shelfFolderKey(path)), onDismiss = onDismiss, onDone = onDone)
+    ShelfPickDialog(
+        bookKeys = listOf(shelfFolderKey(path)),
+        itemLabel = "个文件夹",
+        onDismiss = onDismiss,
+        onDone = onDone,
+    )
 }
 
 /** 把多选的书加入某个自定义书架（只写引用，不动源文件）。 */
 @Composable
 private fun ShelfPickDialog(
     bookKeys: List<String>,
+    itemLabel: String = "本",
     onDismiss: () -> Unit,
     onDone: () -> Unit,
 ) {
@@ -652,7 +658,7 @@ private fun ShelfPickDialog(
         title = { Text("加入书架") },
         text = {
             Column {
-                Text("已选 ${bookKeys.size} 本。选择目标书架：", style = MaterialTheme.typography.bodySmall)
+                Text("已选 ${bookKeys.size} $itemLabel。选择目标书架：", style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(8.dp))
                 shelves.forEach { shelf ->
                     Row(

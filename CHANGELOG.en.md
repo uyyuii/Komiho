@@ -1,5 +1,14 @@
 # Komiho Changelog
 
+## v1.9.2 (2026-12-05)
+
+- Reworked Shelf: top navigation is now three sections — All / Continue / My Shelves
+- Added real multi-shelf support backed by shelves / shelf_books tables; one book can belong to several shelves; create, rename and delete shelves. Deleting only drops references, never source files or reading history
+- Added per-shelf privacy: password, hint, hidden flag and biometric-unlock preference
+- Added shelf membership management: check books in / out, long-press to read directly
+- Added detailed reading stats: duration, sessions and page turns per day and per book, with a 7-day overview on the shelf
+- Kept no-update semantics, in-place reading with no file copies, and preserved gray history after deletion
+
 ## v1.9.1 (2026-12-05)
 
 - Added unified Shelf: file-source navigation is now Shelf / Continue / History / Folders. Shelf supports search, source filter, grid/list, sorting by last read / added / name / progress, with source badge, progress and file size on each item

@@ -6,6 +6,14 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.2" changeDate="December 5, 2026">
+        <changelogtext>[b]Komiho 1.9.2[/b]</changelogtext>
+        <changelogtext>[b]Changed[/b] Shelf now has three sections: All / Continue / My Shelves</changelogtext>
+        <changelogtext>[b]Added[/b] Real multi-shelf support (shelves / shelf_books tables); one book in many shelves, create / rename / delete; deleting only drops references</changelogtext>
+        <changelogtext>[b]Added[/b] Per-shelf privacy: password, hint, hidden flag and biometric preference</changelogtext>
+        <changelogtext>[b]Added[/b] Shelf membership check in / out, long-press to read</changelogtext>
+        <changelogtext>[b]Added[/b] Detailed reading stats per day and per book, with a 7-day overview</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.1" changeDate="December 5, 2026">
         <changelogtext>[b]Komiho 1.9.1[/b]</changelogtext>
         <changelogtext>[b]Added[/b] Unified Shelf: file-source navigation is now Shelf / Continue / History / Folders, with search, source filter, grid/list and multiple sort modes</changelogtext>

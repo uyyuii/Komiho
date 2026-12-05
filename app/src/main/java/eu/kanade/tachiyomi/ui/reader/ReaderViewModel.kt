@@ -227,6 +227,9 @@ class ReaderViewModel @JvmOverloads constructor(
      */
     private var chapterReadStartTime: Long? = null
 
+    // Komiho 1.9.2: 会话翻页计数，随 updateHistory 一并落到精细阅读统计。
+    private var sessionPageTurns: Int = 0
+
     private var chapterToDownload: Download? = null
 
     private val unfilteredChapterList by lazy {
@@ -1336,6 +1339,7 @@ class ReaderViewModel @JvmOverloads constructor(
 
         if (!incognitoMode && page.status !is Page.State.Error) {
             readerChapter.chapter.last_page_read = pageIndex
+            sessionPageTurns++
 
             // SY --> Komiho: 进程内回填章节总页数（WebDAV 等远程章节的历史/书签进度展示用）
             readerChapter.pages?.let { ChapterPageCountMemo.put(readerChapter.chapter.url, it.size) }
@@ -1402,6 +1406,7 @@ class ReaderViewModel @JvmOverloads constructor(
 
     fun restartReadTimer() {
         chapterReadStartTime = Instant.now().toEpochMilli()
+        sessionPageTurns = 0
     }
 
     /**
@@ -1412,11 +1417,20 @@ class ReaderViewModel @JvmOverloads constructor(
             if (incognitoMode) return@let
 
             val chapterId = readerChapter.chapter.id!!
+            val chapterUrl = readerChapter.chapter.url
             val endTime = Date()
             val sessionReadDuration = chapterReadStartTime?.let { endTime.time - it } ?: 0
 
+            // Komiho 1.9.2: 精细阅读统计（按天/单本/会话），失败不影响主计时链路。
+            if (sessionReadDuration > 0L) {
+                runCatching {
+                    app.mihonsy.komga.data.ShelfStore.logReading(chapterUrl, sessionReadDuration, sessionPageTurns)
+                }
+            }
+
             upsertHistory.await(HistoryUpdate(chapterId, endTime, sessionReadDuration))
             chapterReadStartTime = null
+            sessionPageTurns = 0
         }
     }
 

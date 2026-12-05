@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.2" changeDate="December 5,2026">
+        <changelogtext>[b]Komiho 1.9.2[/b]</changelogtext>
+        <changelogtext>[b]重做[/b] 书架顶部改为「全部 / 继续 / 我的书架」三分区</changelogtext>
+        <changelogtext>[b]新增[/b] 真正的多书架（数据库 shelves / shelf_books）：一书可入多架，支持新建 / 重命名 / 删除，删除只清引用不动源文件与历史</changelogtext>
+        <changelogtext>[b]新增[/b] 书架隐私：单架密码、提示、隐藏标记与指纹解锁偏好</changelogtext>
+        <changelogtext>[b]新增[/b] 书架成员勾选加入 / 移出，长按直接阅读</changelogtext>
+        <changelogtext>[b]新增[/b] 精细阅读统计：按天 / 单本记录时长、会话与翻页，书架展示最近 7 天概览</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.1" changeDate="December 5,2026">
         <changelogtext>[b]Komiho 1.9.1[/b]</changelogtext>
         <changelogtext>[b]新增[/b] 统一书架：文件型来源导航改为「书架 / 续读 / 历史 / 文件」，支持搜索、来源筛选、网格/列表与多种排序</changelogtext>

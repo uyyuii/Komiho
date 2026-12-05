@@ -5,6 +5,14 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.2" changeDate="December 5,2026">
+        <changelogtext>[b]Komiho 1.9.2[/b]</changelogtext>
+        <changelogtext>[b]重做[/b] 書架頂部改為「全部 / 繼續 / 我的書架」三分區</changelogtext>
+        <changelogtext>[b]新增[/b] 真正的多書架（資料庫 shelves / shelf_books）：一書可入多架，支援新建 / 重新命名 / 刪除，刪除只清引用</changelogtext>
+        <changelogtext>[b]新增[/b] 書架隱私：單架密碼、提示、隱藏標記與指紋解鎖偏好</changelogtext>
+        <changelogtext>[b]新增[/b] 書架成員勾選加入 / 移出，長按直接閱讀</changelogtext>
+        <changelogtext>[b]新增[/b] 精細閱讀統計：按天 / 單本記錄時長、會話與翻頁，書架顯示最近 7 天概覽</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.1" changeDate="December 5,2026">
         <changelogtext>[b]Komiho 1.9.1[/b]</changelogtext>
         <changelogtext>[b]新增[/b] 統一書架：檔案型來源導覽改為「書架 / 續讀 / 歷史 / 檔案」，支援搜尋、來源篩選、格線/清單與多種排序</changelogtext>

@@ -24,8 +24,11 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -38,9 +41,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,6 +66,7 @@ import app.mihonsy.komga.data.cloud115.Cloud115ConnectionStore
 import app.mihonsy.komga.data.ShelfFilter
 import app.mihonsy.komga.data.ShelfPreferences
 import app.mihonsy.komga.data.ShelfSort
+import app.mihonsy.komga.data.ShelfStore
 import app.mihonsy.komga.data.ShelfViewMode
 import app.mihonsy.komga.data.smb.SmbConnection
 import app.mihonsy.komga.data.smb.SmbConnectionStore
@@ -174,9 +181,9 @@ private fun ShelfConnectionSnapshot(): Triple<List<WebDavConnection>, List<SmbCo
     return Triple(webDav, smb, c115)
 }
 
-/** 新书架：全部藏书的整理视图。 */
+/** 「全部」分区：所有藏书的整理视图。 */
 @Composable
-internal fun NewShelfTab(
+internal fun AllBooksTab(
     refreshTick: Int,
     onOpenFileTab: () -> Unit,
     onOpenReader: (String, Long?, Long?, Int) -> Unit,
@@ -384,6 +391,7 @@ internal fun NewShelfTab(
         }
 
         ReadingStatsCard(totalDuration, books.size - hidden.size, books.count { !it.available })
+        WeeklyReadingStrip(refreshTick)
         HorizontalDivider()
 
         if (visible.isEmpty()) {

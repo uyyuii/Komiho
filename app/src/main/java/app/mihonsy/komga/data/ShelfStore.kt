@@ -1,5 +1,7 @@
 package app.mihonsy.komga.data
 
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -37,6 +39,34 @@ object ShelfStore {
         val privacyStyle: String,
         val bookCount: Int,
     )
+
+    /**
+     * 直接执行查询并把全部行收集成 List。
+     * SqlDriver.executeQuery 的 mapper 每行调用一次，这里手动遍历 cursor 汇总。
+     * BundledSQLiteDriver / SQLCipher 均为同步驱动，next().value 可用。
+     */
+    private suspend fun <T> queryList(
+        sql: String,
+        bind: (app.cash.sqldelight.db.SqlPreparedStatement.() -> Unit)? = null,
+        map: (SqlCursor) -> T,
+    ): List<T> = withContext(Dispatchers.IO) {
+        driver.executeQuery(
+            null,
+            sql,
+            { cursor ->
+                val list = mutableListOf<T>()
+                while (cursor.next().value) {
+                    list.add(map(cursor))
+                }
+                QueryResult.Value(list)
+            },
+            if (bind == null) 0 else countBindings(sql),
+            bind,
+        ).await()
+    }
+
+    /** 估算绑定参数个数：SQL 中 '?' 的数量。 */
+    private fun countBindings(sql: String): Int = sql.count { it == '?' }
 
     private suspend fun ensureInit() = initMutex.withLock {
         if (initialized) return
@@ -95,23 +125,19 @@ object ShelfStore {
                 0,
             ).await()
 
-            // 把旧的 SimplePreferences 分组迁移为真正的书架（仅首次）。
             migrateLegacyGroups()
         }
         initialized = true
     }
 
-    /** 把 ShelfPreferences 里的旧分组字符串升级成 shelves + shelf_books 记录。 */
+    /** 把 ShelfPreferences 里的旧分组字符串升级成真正的书架（仅首次）。 */
     private suspend fun migrateLegacyGroups() {
         val groups = ShelfPreferences.groups()
         if (groups.isEmpty()) return
-        val done = driver.executeQuery(
-            null,
-            "SELECT count(*) FROM shelves WHERE name = ?",
-            { cursor -> app.cash.sqldelight.db.QueryResult.Value(cursor.getLong(0) ?: 0L) },
-            1,
-        ) { bindString(0, "__legacy_migrated__") }.await() > 0
-        if (done) return
+        val done = queryList(
+            "SELECT count(*) AS n FROM shelves WHERE name = '__legacy_migrated__'",
+        ) { (it.getLong(0) ?: 0L).toInt() }.firstOrNull() ?: 0
+        if (done > 0) return
 
         val now = System.currentTimeMillis()
         groups.keys.filter { it.isNotBlank() }.distinct().forEach { name ->
@@ -131,7 +157,10 @@ object ShelfStore {
         driver.executeQuery(
             null,
             "INSERT INTO shelves(name, created_at) VALUES(?, ?) RETURNING _id",
-            { cursor -> app.cash.sqldelight.db.QueryResult.Value(cursor.getLong(0) ?: 0L) },
+            { cursor ->
+                val id = if (cursor.next().value) cursor.getLong(0) ?: 0L else 0L
+                QueryResult.Value(id)
+            },
             2,
         ) {
             bindString(0, name)
@@ -152,26 +181,21 @@ object ShelfStore {
 
     suspend fun allShelves(): List<Shelf> {
         ensureInit()
-        return withContext(Dispatchers.IO) {
-            driver.executeQuery(
-                null,
-                """
-                SELECT s._id, s.name, s.created_at, s.description, s.cover_path,
-                       s.lock_password, s.lock_hint, s.lock_biometric, s.hidden, s.privacy_style,
-                       count(sb.book_key) AS book_count
-                FROM shelves s
-                LEFT JOIN shelf_books sb ON sb.shelf_id = s._id
-                WHERE s.name != '__legacy_migrated__'
-                GROUP BY s._id
-                ORDER BY s.created_at DESC
-                """.trimIndent(),
-                { cursor -> app.cash.sqldelight.db.QueryResult.Value(readShelf(cursor)) },
-                0,
-            ).await()
-        }
+        return queryList(
+            """
+            SELECT s._id, s.name, s.created_at, s.description, s.cover_path,
+                   s.lock_password, s.lock_hint, s.lock_biometric, s.hidden, s.privacy_style,
+                   count(sb.book_key) AS book_count
+            FROM shelves s
+            LEFT JOIN shelf_books sb ON sb.shelf_id = s._id
+            WHERE s.name != '__legacy_migrated__'
+            GROUP BY s._id
+            ORDER BY s.created_at DESC
+            """.trimIndent(),
+        ) { c -> readShelf(c) }
     }
 
-    private fun readShelf(c: app.cash.sqldelight.db.SqlCursor) = Shelf(
+    private fun readShelf(c: SqlCursor) = Shelf(
         id = c.getLong(0) ?: 0L,
         name = c.getString(1) ?: "",
         createdAt = c.getLong(2) ?: 0L,
@@ -187,46 +211,18 @@ object ShelfStore {
 
     suspend fun memberKeys(shelfId: Long): List<String> {
         ensureInit()
-        return withContext(Dispatchers.IO) {
-            driver.executeQuery(
-                null,
-                "SELECT book_key FROM shelf_books WHERE shelf_id = ? ORDER BY added_at DESC",
-                { cursor -> app.cash.sqldelight.db.QueryResult.Value(cursor.getString(0) ?: "") },
-                1,
-            ) { bindLong(0, shelfId) }.await()
-        }
-    }
-
-    /** 一次性取回所有书架成员，避免逐架查询。 */
-    suspend fun allMembers(): Map<Long, List<String>> {
-        ensureInit()
-        return withContext(Dispatchers.IO) {
-            val result = linkedMapOf<Long, MutableList<String>>()
-            driver.executeQuery(
-                null,
-                "SELECT shelf_id, book_key FROM shelf_books ORDER BY added_at DESC",
-                { cursor ->
-                    val sid = cursor.getLong(0) ?: 0L
-                    val key = cursor.getString(1) ?: ""
-                    result.getOrPut(sid) { mutableListOf() }.add(key)
-                    app.cash.sqldelight.db.QueryResult.Value(Unit)
-                },
-                0,
-            ).await()
-            result
-        }
+        return queryList(
+            "SELECT book_key FROM shelf_books WHERE shelf_id = ? ORDER BY added_at DESC",
+            { bindLong(0, shelfId) },
+        ) { it.getString(0) ?: "" }
     }
 
     suspend fun shelvesOf(bookKey: String): List<Long> {
         ensureInit()
-        return withContext(Dispatchers.IO) {
-            driver.executeQuery(
-                null,
-                "SELECT shelf_id FROM shelf_books WHERE book_key = ?",
-                { cursor -> app.cash.sqldelight.db.QueryResult.Value(cursor.getLong(0) ?: 0L) },
-                1,
-            ) { bindString(0, bookKey) }.await()
-        }
+        return queryList(
+            "SELECT shelf_id FROM shelf_books WHERE book_key = ?",
+            { bindString(0, bookKey) },
+        ) { it.getLong(0) ?: 0L }
     }
 
     suspend fun createShelf(name: String): Long {
@@ -351,39 +347,33 @@ object ShelfStore {
 
     suspend fun statsFor(bookKey: String?, days: Int): List<DayStat> {
         ensureInit()
-        return withContext(Dispatchers.IO) {
-            val today = System.currentTimeMillis() / (24L * 60 * 60 * 1000)
-            val from = today - days + 1
-            if (bookKey == null) {
-                driver.executeQuery(
-                    null,
-                    """
-                    SELECT epoch_day, sum(duration_ms), sum(sessions), sum(page_turns)
-                    FROM reading_logs WHERE epoch_day >= ?
-                    GROUP BY epoch_day ORDER BY epoch_day DESC
-                    """.trimIndent(),
-                    { cursor -> app.cash.sqldelight.db.QueryResult.Value(readDayStat(cursor)) },
-                    1,
-                ) { bindLong(0, from) }.await()
-            } else {
-                driver.executeQuery(
-                    null,
-                    """
-                    SELECT epoch_day, sum(duration_ms), sum(sessions), sum(page_turns)
-                    FROM reading_logs WHERE epoch_day >= ? AND book_key = ?
-                    GROUP BY epoch_day ORDER BY epoch_day DESC
-                    """.trimIndent(),
-                    { cursor -> app.cash.sqldelight.db.QueryResult.Value(readDayStat(cursor)) },
-                    2,
-                ) {
+        val today = System.currentTimeMillis() / (24L * 60 * 60 * 1000)
+        val from = today - days + 1
+        return if (bookKey == null) {
+            queryList(
+                """
+                SELECT epoch_day, sum(duration_ms) AS d, sum(sessions) AS s, sum(page_turns) AS p
+                FROM reading_logs WHERE epoch_day >= ?
+                GROUP BY epoch_day ORDER BY epoch_day DESC
+                """.trimIndent(),
+                { bindLong(0, from) },
+            ) { c -> readDayStat(c) }
+        } else {
+            queryList(
+                """
+                SELECT epoch_day, sum(duration_ms) AS d, sum(sessions) AS s, sum(page_turns) AS p
+                FROM reading_logs WHERE epoch_day >= ? AND book_key = ?
+                GROUP BY epoch_day ORDER BY epoch_day DESC
+                """.trimIndent(),
+                {
                     bindLong(0, from)
                     bindString(1, bookKey)
-                }.await()
-            }
+                },
+            ) { c -> readDayStat(c) }
         }
     }
 
-    private fun readDayStat(c: app.cash.sqldelight.db.SqlCursor) = DayStat(
+    private fun readDayStat(c: SqlCursor) = DayStat(
         epochDay = c.getLong(0) ?: 0L,
         durationMs = c.getLong(1) ?: 0L,
         sessions = (c.getLong(2) ?: 0L).toInt(),

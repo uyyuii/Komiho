@@ -511,9 +511,10 @@ internal fun WeeklyReadingStrip(refreshTick: Int) {
     val stats by produceState(emptyList<ShelfStore.DayStat>(), tick, refreshTick) {
         value = withContext(Dispatchers.IO) { ShelfStore.statsFor(null, 30) }
     }
-    val weekMs = remember(stats) { stats.filter { it.epochDay >= stats.firstOrNull()?.epochDay?.minus(6) ?: 0 }.sumOf { it.durationMs } }
-    val weekSessions = remember(stats) { stats.sumOf { it.sessions } }
-    val weekTurns = remember(stats) { stats.sumOf { it.pageTurns } }
+    val todayEpoch = System.currentTimeMillis() / (24L * 60 * 60 * 1000)
+    val weekMs = remember(stats) { stats.filter { it.epochDay >= todayEpoch - 6 }.sumOf { it.durationMs } }
+    val weekSessions = remember(stats) { stats.filter { it.epochDay >= todayEpoch - 6 }.sumOf { it.sessions } }
+    val weekTurns = remember(stats) { stats.filter { it.epochDay >= todayEpoch - 6 }.sumOf { it.pageTurns } }
 
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),

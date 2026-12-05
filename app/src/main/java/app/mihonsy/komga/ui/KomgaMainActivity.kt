@@ -582,16 +582,18 @@ internal enum class MainTab(
     Continue(R.string.tab_continue, Icons.Filled.CheckCircle, fileOnly = true),
     ;
 
-    fun visibleFor(isFileSource: Boolean): Boolean = when {
-        isFileSource -> this in FILE_SOURCE_TABS
-        else -> !fileOnly
+    fun visibleFor(isFileSource: Boolean): Boolean = if (isFileSource) {
+        when (this) {
+            Shelf, Continue, Browse, History, Bookmarks, Settings -> true
+            else -> false
+        }
+    } else {
+        !fileOnly
     }
 
     /** 文件型来源下设置仍是可路由页面，但不占底部导航位。 */
     fun showInNavigationBar(isFileSource: Boolean): Boolean =
         !(isFileSource && this == Settings)
-
-    private val FILE_SOURCE_TABS = setOf(Shelf, Continue, Browse, History, Bookmarks, Settings)
 
     @Composable
     fun labelText(): String = composeStringResource(labelRes)

@@ -1,5 +1,11 @@
 # Komiho Changelog
 
+## v1.9.6 (2026-12-05)
+
+- Fixed adding a folder from the file browser no longer prompts for a shelf name; it goes straight into the single default shelf
+- Removed the "New shelf" button on top of the shelf tab (there is only one shelf by default)
+- Fixed the oversized grey background behind covers; covers now fill the cell with no leftover grey border
+
 ## v1.9.5 (2026-12-05)
 
 - Fixed grid column count 4 being impossible to select; replaced the float slider with discrete 1-8 buttons

@@ -36,7 +36,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -643,7 +642,10 @@ internal fun ShelfPickFolderDialog(
     )
 }
 
-/** 把多选的书加入某个自定义书架（只写引用，不动源文件）。 */
+/**
+ * 1.9.6：产品上只有一个书架，加入时不再让用户选书架或填名字，直接落到默认书架。
+ * 只写引用、不动源文件。保留无 UI 的副作用组件形态，两个调用方无需改动。
+ */
 @Composable
 private fun ShelfPickDialog(
     bookKeys: List<String>,
@@ -652,58 +654,14 @@ private fun ShelfPickDialog(
     onDone: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val shelves by produceState(emptyList<ShelfStore.Shelf>()) {
-        value = withContext(Dispatchers.IO) { ShelfStore.allShelves() }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            val target = ShelfStore.defaultShelfId()
+            bookKeys.forEach { ShelfStore.addMember(target, it) }
+        }
+        android.widget.Toast.makeText(context, "已加入书架（原文件未移动）", android.widget.Toast.LENGTH_SHORT).show()
+        onDone()
     }
-    var picked by remember { mutableStateOf(-1L) }
-    var createName by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("加入书架") },
-        text = {
-            Column {
-                Text("已选 ${bookKeys.size} $itemLabel。选择目标书架：", style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(8.dp))
-                shelves.forEach { shelf ->
-                    Row(
-                        Modifier.fillMaxWidth().combinedClickable(onClick = { picked = shelf.id })
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked = picked == shelf.id, onCheckedChange = { if (it) picked = shelf.id })
-                        Spacer(Modifier.width(6.dp))
-                        Text(shelf.name, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                if (shelves.isEmpty()) {
-                    Text("还没有书架，可以先新建一个：", style = MaterialTheme.typography.bodySmall)
-                }
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = createName,
-                    onValueChange = { createName = it },
-                    singleLine = true,
-                    label = { Text("新书架名称（可选）") },
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                if (picked < 0 && createName.isBlank()) return@TextButton
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        val target = if (picked >= 0) picked else ShelfStore.createShelf(createName.trim())
-                        bookKeys.forEach { ShelfStore.addMember(target, it) }
-                    }
-                    android.widget.Toast.makeText(context, "已加入书架（原文件未移动）", android.widget.Toast.LENGTH_SHORT).show()
-                    onDone()
-                }
-            }) { Text("确定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
 }
 
 /**
@@ -1039,14 +997,15 @@ private fun ShelfGridCard(
 internal fun ShelfCover(
     model: Any?,
     modifier: Modifier,
-    contentScale: ContentScale = ContentScale.Fit,
+    contentScale: ContentScale = ContentScale.Crop,
 ) {
+    // 1.9.6：封面铺满格子，不再露出比封面更大的 surfaceVariant 灰色底（Fit 留边造成的）。
+    // Crop 保持图片自身比例、只做居中裁切，不会拉伸变形。
     Surface(modifier = modifier, shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
         if (model != null) {
             SubcomposeAsyncImage(
                 model = ImageRequest.Builder(LocalContext.current).data(model).build(),
                 contentDescription = null,
-                // 1.9.5：网格行列数变化会改变格子宽高比，Fit 保证封面自身比例不变（只留边，不拉伸/不裁没）。
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
                 loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("…", style = MaterialTheme.typography.labelSmall) } },

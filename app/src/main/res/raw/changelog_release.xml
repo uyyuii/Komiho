@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.6" changeDate="December 5,2026">
+        <changelogtext>[b]Komiho 1.9.6[/b]</changelogtext>
+        <changelogtext>[b]修复[/b] 文件夹加入书架不再弹命名对话框，直接加入默认书架</changelogtext>
+        <changelogtext>[b]移除[/b] 书架顶部「新建书架」入口</changelogtext>
+        <changelogtext>[b]修复[/b] 封面旁多余的灰色背景，只保留封面显示</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.5" changeDate="December 5,2026">
         <changelogtext>[b]Komiho 1.9.5[/b]</changelogtext>
         <changelogtext>[b]修复[/b] 网格列数 4 选不中；改为 1–8 分档按钮</changelogtext>

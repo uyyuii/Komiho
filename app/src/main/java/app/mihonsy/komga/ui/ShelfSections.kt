@@ -104,7 +104,11 @@ internal fun NewShelfTab(
     var dbTick by remember { mutableIntStateOf(0) }
 
     val shelves by produceState(emptyList<ShelfStore.Shelf>(), dbTick, refreshTick) {
-        value = withContext(Dispatchers.IO) { ShelfStore.allShelves() }
+        value = withContext(Dispatchers.IO) {
+            // 1.9.6：始终保证有一个默认书架，顶部横条不再需要「新建书架」入口。
+            ShelfStore.defaultShelfId()
+            ShelfStore.allShelves()
+        }
     }
     val activeShelf = shelves.firstOrNull { it.id == openShelfId }
     val unlockShelf = shelves.firstOrNull { it.id == unlockShelfId }
@@ -269,6 +273,7 @@ private fun MyShelfStrip(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // 1.9.6：只有一个书架，去掉「新建书架」入口。
         shelves.forEach { shelf ->
             Box(Modifier.width(164.dp)) {
                 ShelfCard(
@@ -279,21 +284,6 @@ private fun MyShelfStrip(
                 )
             }
             Spacer(Modifier.width(10.dp))
-        }
-        Surface(
-            onClick = onCreate,
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.width(110.dp),
-        ) {
-            Column(
-                Modifier.padding(vertical = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(Icons.Filled.Add, null, Modifier.size(20.dp))
-                Spacer(Modifier.height(4.dp))
-                Text("新建书架", style = MaterialTheme.typography.labelSmall)
-            }
         }
     }
 

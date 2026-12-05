@@ -6,6 +6,12 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.6" changeDate="December 5, 2026">
+        <changelogtext>[b]Komiho 1.9.6[/b]</changelogtext>
+        <changelogtext>[b]Fixed[/b] adding a folder no longer asks for a shelf name; it goes into the default shelf</changelogtext>
+        <changelogtext>[b]Removed[/b] the "New shelf" button on the shelf tab</changelogtext>
+        <changelogtext>[b]Fixed[/b] oversized grey background behind covers</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.5" changeDate="December 5, 2026">
         <changelogtext>[b]Komiho 1.9.5[/b]</changelogtext>
         <changelogtext>[b]Fixed[/b] grid column 4 was unreachable; now discrete 1-8 buttons</changelogtext>

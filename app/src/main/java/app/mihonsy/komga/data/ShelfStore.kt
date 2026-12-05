@@ -239,6 +239,19 @@ object ShelfStore {
         return withContext(Dispatchers.IO) { createShelfInternal(name.trim(), System.currentTimeMillis()) }
     }
 
+    /**
+     * 1.9.6：默认书架。产品上只有一个书架，所有「加入书架」都直接落到它，
+     * 不再让用户选书架或填名字。若历史数据里已有书架，取最早创建的那个；
+     * 一个都没有时自动建一个名为「书架」的。
+     */
+    suspend fun defaultShelfId(): Long {
+        ensureInit()
+        return withContext(Dispatchers.IO) {
+            allShelves().lastOrNull()?.id
+                ?: createShelfInternal("书架", System.currentTimeMillis())
+        }
+    }
+
     suspend fun renameShelf(id: Long, name: String) {
         ensureInit()
         withContext(Dispatchers.IO) {

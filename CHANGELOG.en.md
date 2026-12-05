@@ -1,5 +1,16 @@
 # Komiho Changelog
 
+## v1.9.3 (2026-12-05)
+
+- Redesigned shelf information architecture: four fixed top-level entries — Shelf / Continue / History / Files. "Continue" is no longer duplicated inside the shelf
+- Redesigned shelf presentation: "All" is now a three-column cover wall with source badge and progress capsule; "My Shelves" uses shelf-card furniture with mini spines and a board
+- Redesigned shelf detail: entering a shelf opens a dedicated page showing only its books. The back arrow, system back and swipe-back all return to My Shelves instead of jumping to the source dashboard
+- Redesigned membership: pick books from the detail page and add them in one batch; long-press a cover to remove it from the shelf (source file untouched)
+- Redesigned Continue: a large hero card for the most recent book, followed by the rest of the in-progress list
+- Fixed returning from the reader landing on the Files tab when launched from Shelf or Continue; it now returns to the originating entry
+- Fixed the cluttered stack of statistics banners and filter chips; stats are now a single compact line
+- Kept no-update semantics, in-place reading with no file copies, and preserved gray history after deletion
+
 ## v1.9.2 (2026-12-05)
 
 - Reworked Shelf: top navigation is now three sections — All / Continue / My Shelves

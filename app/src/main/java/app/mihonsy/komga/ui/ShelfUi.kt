@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -53,6 +55,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -208,6 +211,8 @@ internal fun AllBooksTab(
     var groupText by remember { mutableStateOf("") }
     var sortMenu by remember { mutableStateOf(false) }
     var viewMenu by remember { mutableStateOf(false) }
+    var shelfPicker by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val conns = ShelfConnectionSnapshot()
 
@@ -249,8 +254,6 @@ internal fun AllBooksTab(
     val sourceOptions = remember(books) {
         listOf("全部来源") + books.map { shelfSourceKey(it.chapterUrl) }.distinct().sorted()
     }
-    val totalDuration = remember(books) { books.sumOf { it.all.sumOf { r -> r.readDuration } } }
-
     fun refresh() { queryTick++ }
 
     Column(Modifier.fillMaxSize()) {
@@ -275,6 +278,7 @@ internal fun AllBooksTab(
                     android.widget.Toast.makeText(context, "已移出书架（阅读历史保留）", android.widget.Toast.LENGTH_SHORT).show()
                     selection = emptySet(); refresh()
                 }) { Text("移出书架") }
+                TextButton(onClick = { shelfPicker = true }) { Text("加入书架") }
                 TextButton(onClick = { selection = emptySet() }) { Text("取消") }
             }
         }
@@ -306,16 +310,6 @@ internal fun AllBooksTab(
                 selected = filter == ShelfFilter.FINISHED,
                 onClick = { ShelfPreferences.filter.set(ShelfFilter.FINISHED) },
                 label = { Text("已读完") },
-            )
-            FilterChip(
-                selected = filter == ShelfFilter.RECENT_ADDED,
-                onClick = { ShelfPreferences.filter.set(ShelfFilter.RECENT_ADDED) },
-                label = { Text("最近新增") },
-            )
-            FilterChip(
-                selected = filter == ShelfFilter.FOLDER,
-                onClick = { ShelfPreferences.filter.set(ShelfFilter.FOLDER) },
-                label = { Text("文件夹") },
             )
             Box {
                 FilterChip(
@@ -390,13 +384,12 @@ internal fun AllBooksTab(
             }
         }
 
-        ReadingStatsCard(totalDuration, books.size - hidden.size, books.count { !it.available })
-        WeeklyReadingStrip(refreshTick)
+        // 1.9.3：统计收进书架顶部一行，不再在书墙上方叠两张横幅。
         HorizontalDivider()
 
         if (visible.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("书架还是空的 · 用右上角 ＋ 打开原文件目录添加", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("书架还是空的 · 点右上角 ＋ 打开原文件目录添加书籍", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else if (viewMode == ShelfViewMode.LIST) {
             LazyColumn(Modifier.fillMaxSize()) {
@@ -441,7 +434,7 @@ internal fun AllBooksTab(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 112.dp),
+                columns = GridCells.Fixed(3),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 items(visible, key = { it.chapterUrl }) { book ->
@@ -493,6 +486,80 @@ internal fun AllBooksTab(
             dismissButton = { TextButton(onClick = { groupDialog = false }) { Text("取消") } },
         )
     }
+
+    if (shelfPicker) {
+        ShelfPickDialog(
+            bookKeys = selection.toList(),
+            onDismiss = { shelfPicker = false },
+            onDone = {
+                shelfPicker = false
+                selection = emptySet()
+                refresh()
+            },
+        )
+    }
+}
+
+/** 把多选的书加入某个自定义书架（只写引用，不动源文件）。 */
+@Composable
+private fun ShelfPickDialog(
+    bookKeys: List<String>,
+    onDismiss: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val shelves by produceState(emptyList<ShelfStore.Shelf>()) {
+        value = withContext(Dispatchers.IO) { ShelfStore.allShelves() }
+    }
+    var picked by remember { mutableStateOf(-1L) }
+    var createName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("加入书架") },
+        text = {
+            Column {
+                Text("已选 ${bookKeys.size} 本。选择目标书架：", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                shelves.forEach { shelf ->
+                    Row(
+                        Modifier.fillMaxWidth().combinedClickable(onClick = { picked = shelf.id })
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = picked == shelf.id, onCheckedChange = { if (it) picked = shelf.id })
+                        Spacer(Modifier.width(6.dp))
+                        Text(shelf.name, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (shelves.isEmpty()) {
+                    Text("还没有书架，可以先新建一个：", style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = createName,
+                    onValueChange = { createName = it },
+                    singleLine = true,
+                    label = { Text("新书架名称（可选）") },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (picked < 0 && createName.isBlank()) return@TextButton
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        val target = if (picked >= 0) picked else ShelfStore.createShelf(createName.trim())
+                        bookKeys.forEach { ShelfStore.addMember(target, it) }
+                    }
+                    android.widget.Toast.makeText(context, "已加入书架（原文件未移动）", android.widget.Toast.LENGTH_SHORT).show()
+                    onDone()
+                }
+            }) { Text("确定") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 @Composable
@@ -588,9 +655,38 @@ private fun ShelfGridCard(
         Modifier.fillMaxWidth()
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(8.dp),
+            .padding(6.dp),
     ) {
-        ShelfCover(book.coverModel, Modifier.fillMaxWidth().height(120.dp))
+        // 悠长漫影式封面墙：固定 2:3 封面 + 底部进度胶囊 + 左上角来源角标。
+        Box(Modifier.fillMaxWidth().height(150.dp)) {
+            ShelfCover(book.coverModel, Modifier.fillMaxSize())
+            Surface(
+                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier.align(Alignment.TopStart).padding(5.dp),
+            ) {
+                Text(
+                    chapterSourceLabel(book.chapterUrl, conns.first, conns.second, conns.third),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+            if (book.progress() > 0f) {
+                Surface(
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp),
+                ) {
+                    Text(
+                        "${(book.progress() * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(6.dp))
         Text(
             book.rep.chapterName.ifBlank { book.chapterUrl.substringAfterLast('/') },
@@ -599,16 +695,17 @@ private fun ShelfGridCard(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            chapterSourceLabel(book.chapterUrl, conns.first, conns.second, conns.third),
+            if (book.totalPages > 0) "${book.rep.lastPageRead + 1}/${book.totalPages} 页" else book.rep.mangaTitle,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
-        LinearProgressIndicator(progress = { book.progress() }, modifier = Modifier.fillMaxWidth().height(3.dp))
     }
 }
 
 @Composable
-private fun ShelfCover(model: Any?, modifier: Modifier) {
+internal fun ShelfCover(model: Any?, modifier: Modifier) {
     Surface(modifier = modifier, shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
         if (model != null) {
             SubcomposeAsyncImage(
@@ -655,7 +752,7 @@ private fun InfoLine(label: String, value: String) {
     }
 }
 
-/** 续读：仅“进行中”的书，按今天 / 昨天 / 更早分组。 */
+/** 续读页：顶部大卡（最近一本）+ 其他正在读，对应悠长漫影「继续」页。 */
 @Composable
 internal fun NewContinueTab(
     refreshTick: Int,
@@ -670,36 +767,88 @@ internal fun NewContinueTab(
         books.filterNot { it.chapterUrl in hidden || it.isFinished() }
             .sortedByDescending { it.rep.readAt?.time ?: 0L }
     }
-    val now = System.currentTimeMillis()
-    val dayStart = now - (now % (24L * 60 * 60 * 1000))
-
-    fun bucket(book: ShelfBook): String = when {
-        (book.rep.readAt?.time ?: 0L) >= dayStart -> "今天"
-        (book.rep.readAt?.time ?: 0L) >= dayStart - 24L * 60 * 60 * 1000 -> "昨天"
-        else -> "更早"
-    }
 
     if (unfinished.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("没有正在阅读的书", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("没有正在阅读的书", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "从书架点开一本书后，它会留在这里",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         return
     }
 
+    val hero = unfinished.first()
     LazyColumn(Modifier.fillMaxSize()) {
-        var lastBucket = ""
-        unfinished.forEach { book ->
-            val b = bucket(book)
-            if (b != lastBucket) {
-                lastBucket = b
-                item(key = "bucket_$b") {
-                    Row(
-                        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    ) { Text(b, style = MaterialTheme.typography.titleSmall) }
+        item(key = "continue_hero") {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shadowElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+            ) {
+                Row(Modifier.padding(12.dp)) {
+                    ShelfCover(hero.coverModel, Modifier.size(104.dp, 150.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "继续阅读",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            hero.rep.chapterName.ifBlank { hero.chapterUrl.substringAfterLast('/') },
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            buildString {
+                                append(hero.rep.mangaTitle)
+                                if (hero.totalPages > 0) append(" · ${hero.rep.lastPageRead + 1}/${hero.totalPages} 页")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            progress = { hero.progress() },
+                            modifier = Modifier.fillMaxWidth().height(4.dp),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Button(onClick = {
+                                onOpenReader(
+                                    hero.chapterUrl,
+                                    hero.rep.mangaId,
+                                    hero.rep.chapterId,
+                                    hero.rep.lastPageRead.toInt(),
+                                )
+                            }) { Text("继续读") }
+                            Spacer(Modifier.width(6.dp))
+                            TextButton(onClick = { onOpenLocation(hero.chapterUrl) }) { Text("文件位置") }
+                        }
+                    }
                 }
             }
-            item(key = book.chapterUrl) {
+        }
+        if (unfinished.size > 1) {
+            item(key = "continue_others") {
+                Text(
+                    "其他正在读",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+            items(unfinished.drop(1), key = { it.chapterUrl }) { book ->
                 ShelfRow(
                     book = book,
                     conns = conns,

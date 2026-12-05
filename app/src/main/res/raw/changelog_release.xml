@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.3" changeDate="December 5,2026">
+        <changelogtext>[b]Komiho 1.9.3[/b]</changelogtext>
+        <changelogtext>[b]重做[/b] 底部固定「书架 / 续读 / 历史 / 文件」四个入口，书架里不再重复「继续」</changelogtext>
+        <changelogtext>[b]重做[/b] 「全部」改为封面墙（来源角标 + 进度胶囊），「我的书架」改为书柜卡片陈列</changelogtext>
+        <changelogtext>[b]重做[/b] 书架详情为独立页面，返回键 / 侧滑返回统一退回「我的书架」，不再跳到来源页</changelogtext>
+        <changelogtext>[b]重做[/b] 详情内添加 / 移出书籍，长按封面移出书架且不动原文件</changelogtext>
+        <changelogtext>[b]重做[/b] 续读页顶部大卡 + 其他在读书籍</changelogtext>
+        <changelogtext>[b]修复[/b] 从书架 / 续读打开书后返回落到文件浏览；统计横幅与筛选条堆叠造成的杂糅</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.2" changeDate="December 5,2026">
         <changelogtext>[b]Komiho 1.9.2[/b]</changelogtext>
         <changelogtext>[b]重做[/b] 书架顶部改为「全部 / 继续 / 我的书架」三分区</changelogtext>

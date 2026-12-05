@@ -6,6 +6,15 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.3" changeDate="December 5, 2026">
+        <changelogtext>[b]Komiho 1.9.3[/b]</changelogtext>
+        <changelogtext>[b]Changed[/b] Four fixed top-level entries: Shelf / Continue / History / Files; Continue is no longer duplicated inside Shelf</changelogtext>
+        <changelogtext>[b]Changed[/b] All is now a three-column cover wall with source badge and progress capsule; My Shelves uses shelf-card furniture</changelogtext>
+        <changelogtext>[b]Changed[/b] Shelf detail is a dedicated page; back arrow, system back and swipe-back all return to My Shelves</changelogtext>
+        <changelogtext>[b]Changed[/b] Add / remove books from the detail page; long-press a cover to remove the reference only</changelogtext>
+        <changelogtext>[b]Changed[/b] Continue now has a hero card for the most recent book plus the remaining in-progress list</changelogtext>
+        <changelogtext>[b]Fixed[/b] Returning from the reader landing on Files; clutter from stacked statistics banners and filter chips</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.2" changeDate="December 5, 2026">
         <changelogtext>[b]Komiho 1.9.2[/b]</changelogtext>
         <changelogtext>[b]Changed[/b] Shelf now has three sections: All / Continue / My Shelves</changelogtext>

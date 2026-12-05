@@ -1,7 +1,10 @@
 package app.mihonsy.komga.ui
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,12 +17,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -36,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -44,6 +55,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.mihonsy.komga.data.ShelfStore
@@ -51,16 +63,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class ShelfSection { ALL, CONTINUE, MINES }
+private enum class ShelfSection { ALL, MINES }
 
 /**
- * 新书架总入口：全部 / 继续 / 我的书架 三分区。
+ * 书架总入口。
  *
- * - 全部：所有藏书的整理视图（AllBooksTab）
- * - 继续：仅进行中的书（NewContinueTab）
- * - 我的书架：多书架分组，支持新建 / 改名 / 删除 / 加锁 / 隐藏 / 加入成员（MyShelvesTab）
+ * 信息架构对齐悠长漫影，但去掉在线连载语义：
+ * - 「全部」= 所有书，封面墙陈列；
+ * - 「我的书架」= 自定义书架，点进去是独立详情页（有自己的返回层）。
+ * 「继续」由底部 tab 承担，不再在这里重复一份。
  *
- * 所有数据都是引用，添加走原文件目录，绝不复制文件到私有目录。
+ * 所有条目都是指向原文件的引用；添加只会打开原文件浏览器或登记引用，绝不复制文件。
  */
 @Composable
 internal fun NewShelfTab(
@@ -69,19 +82,57 @@ internal fun NewShelfTab(
     onOpenReader: (String, Long?, Long?, Int) -> Unit,
     onOpenLocation: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var section by rememberSaveable { mutableStateOf(ShelfSection.ALL) }
+    // -1 表示没有打开/没有待解锁的书架。用 Long 而不是 Long? 避免 rememberSaveable 丢类型。
+    var openShelfId by rememberSaveable { mutableLongStateOf(-1L) }
+    var unlockShelfId by rememberSaveable { mutableLongStateOf(-1L) }
+    var createDialog by rememberSaveable { mutableStateOf(false) }
+    var newName by rememberSaveable { mutableStateOf("") }
+    var newDescription by rememberSaveable { mutableStateOf("") }
+    var pinInput by rememberSaveable { mutableStateOf("") }
+    var pinError by remember { mutableStateOf(false) }
+    var dbTick by remember { mutableIntStateOf(0) }
+
+    val shelves by produceState(emptyList<ShelfStore.Shelf>(), dbTick, refreshTick) {
+        value = withContext(Dispatchers.IO) { ShelfStore.allShelves() }
+    }
+    val activeShelf = shelves.firstOrNull { it.id == openShelfId }
+    val unlockShelf = shelves.firstOrNull { it.id == unlockShelfId }
+
+    fun reload() { dbTick++ }
+
+    // 这一层只管列表页自己的弹窗。详情页有自己的 BackHandler（注册更晚，优先接管）。
+    BackHandler(enabled = createDialog || unlockShelfId >= 0) {
+        when {
+            unlockShelfId >= 0 -> unlockShelfId = -1L
+            createDialog -> createDialog = false
+        }
+    }
+
+    // 详情页：独立返回层。系统返回 / 侧滑返回 / 顶部箭头都走同一个 onBack。
+    if (openShelfId >= 0 && activeShelf != null) {
+        ShelfDetailPage(
+            shelf = activeShelf,
+            refreshTick = refreshTick,
+            tick = dbTick,
+            onChanged = { reload() },
+            onBack = { openShelfId = -1L },
+            onOpenReader = onOpenReader,
+            onOpenLocation = onOpenLocation,
+        )
+        return
+    }
 
     Column(Modifier.fillMaxSize()) {
+        ShelfStatsLine(refreshTick)
         TabRow(selectedTabIndex = section.ordinal) {
             Tab(
                 selected = section == ShelfSection.ALL,
                 onClick = { section = ShelfSection.ALL },
                 text = { Text("全部") },
-            )
-            Tab(
-                selected = section == ShelfSection.CONTINUE,
-                onClick = { section = ShelfSection.CONTINUE },
-                text = { Text("继续") },
             )
             Tab(
                 selected = section == ShelfSection.MINES,
@@ -92,97 +143,21 @@ internal fun NewShelfTab(
 
         when (section) {
             ShelfSection.ALL -> AllBooksTab(refreshTick, onOpenFileTab, onOpenReader, onOpenLocation)
-            ShelfSection.CONTINUE -> NewContinueTab(refreshTick, onOpenReader, onOpenLocation)
-            ShelfSection.MINES -> MyShelvesTab(refreshTick, onOpenReader, onOpenLocation)
-        }
-    }
-}
-
-/** 我的书架：真正的多对多书架管理。 */
-@Composable
-private fun MyShelvesTab(
-    refreshTick: Int,
-    onOpenReader: (String, Long?, Long?, Int) -> Unit,
-    onOpenLocation: (String) -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    var dbTick by remember { mutableIntStateOf(0) }
-    val shelves by produceState(emptyList<ShelfStore.Shelf>(), dbTick, refreshTick) {
-        value = withContext(Dispatchers.IO) { ShelfStore.allShelves() }
-    }
-
-    var createDialog by remember { mutableStateOf(false) }
-    var newName by remember { mutableStateOf("") }
-    var openShelf by remember { mutableStateOf<ShelfStore.Shelf?>(null) }
-    var pendingUnlock by remember { mutableStateOf<ShelfStore.Shelf?>(null) }
-    var lockInput by remember { mutableStateOf("") }
-    var lockError by remember { mutableStateOf(false) }
-
-    fun reload() { dbTick++ }
-
-    val active = openShelf
-    if (active != null) {
-        ShelfDetailSheet(
-            shelf = active,
-            refreshTick = refreshTick,
-            onDismiss = { openShelf = null },
-            onOpenReader = onOpenReader,
-            onChange = { reload() },
-        )
-        return
-    }
-
-    if (shelves.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("还没有自定义书架", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = { newName = ""; createDialog = true }) {
-                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("新建书架")
-                }
-            }
-        }
-    } else {
-        Box(Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(shelves, key = { it.id }) { shelf ->
-                    ShelfListItem(
-                        shelf = shelf,
-                        onClick = {
-                            if (shelf.lockPassword.isNotBlank()) {
-                                lockInput = ""; lockError = false
-                                pendingUnlock = shelf
-                            } else {
-                                openShelf = shelf
-                            }
-                        },
-                        onDeleted = {
-                            scope.launch {
-                                withContext(Dispatchers.IO) { ShelfStore.deleteShelf(shelf.id) }
-                                reload()
-                            }
-                        },
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                }
-            }
-            Surface(
-                onClick = { newName = ""; createDialog = true },
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("新建书架", style = MaterialTheme.typography.labelLarge)
-                }
-            }
+            ShelfSection.MINES -> MyShelvesGrid(
+                shelves = shelves,
+                refreshTick = refreshTick,
+                onOpen = { shelf ->
+                    if (shelf.lockPassword.isNotBlank()) {
+                        pinInput = ""
+                        pinError = false
+                        unlockShelfId = shelf.id
+                    } else {
+                        openShelfId = shelf.id
+                    }
+                },
+                onCreate = { newName = ""; newDescription = ""; createDialog = true },
+                onChanged = { reload() },
+            )
         }
     }
 
@@ -191,21 +166,33 @@ private fun MyShelvesTab(
             onDismissRequest = { createDialog = false },
             title = { Text("新建书架") },
             text = {
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    singleLine = true,
-                    placeholder = { Text("例如：已读完、待看、漫画单行本") },
-                )
+                Column {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        singleLine = true,
+                        label = { Text("书架名称") },
+                        placeholder = { Text("例如：已读完、漫画单行本") },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = newDescription,
+                        onValueChange = { newDescription = it },
+                        singleLine = true,
+                        label = { Text("描述（可选）") },
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
                     val name = newName.trim()
-                    if (name.isNotBlank()) {
-                        scope.launch {
-                            withContext(Dispatchers.IO) { ShelfStore.createShelf(name) }
-                            reload()
+                    if (name.isBlank()) return@TextButton
+                    scope.launch {
+                        val id = withContext(Dispatchers.IO) { ShelfStore.createShelf(name) }
+                        if (newDescription.isNotBlank()) {
+                            withContext(Dispatchers.IO) { ShelfStore.setDescription(id, newDescription.trim()) }
                         }
+                        reload()
                     }
                     createDialog = false
                 }) { Text("创建") }
@@ -214,82 +201,268 @@ private fun MyShelvesTab(
         )
     }
 
-    pendingUnlock?.let { shelf ->
+    unlockShelf?.let { shelf ->
         AlertDialog(
-            onDismissRequest = { pendingUnlock = null },
+            onDismissRequest = { unlockShelfId = -1L },
             title = { Text("书架已锁定") },
             text = {
                 Column {
                     if (shelf.lockHint.isNotBlank()) {
-                        Text(shelf.lockHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            shelf.lockHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Spacer(Modifier.height(8.dp))
                     }
                     OutlinedTextField(
-                        value = lockInput,
-                        onValueChange = { lockInput = it; lockError = false },
+                        value = pinInput,
+                        onValueChange = { pinInput = it; pinError = false },
                         singleLine = true,
-                        placeholder = { Text("输入书架密码") },
-                        isError = lockError,
+                        label = { Text("密码") },
+                        isError = pinError,
                     )
-                    if (lockError) {
+                    if (pinError) {
                         Text("密码错误", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (hashPin(lockInput) == shelf.lockPassword) {
-                        openShelf = shelf
-                        pendingUnlock = null
+                    if (hashPin(pinInput) == shelf.lockPassword) {
+                        openShelfId = shelf.id
+                        unlockShelfId = -1L
                     } else {
-                        lockError = true
+                        pinError = true
                     }
                 }) { Text("解锁") }
             },
-            dismissButton = { TextButton(onClick = { pendingUnlock = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { unlockShelfId = -1L }) { Text("取消") } },
         )
     }
 }
 
+/** 顶栏下方一条统计信息：不抢书的视觉重心。 */
 @Composable
-private fun ShelfListItem(shelf: ShelfStore.Shelf, onClick: () -> Unit, onDeleted: () -> Unit) {
-    var menu by remember { mutableStateOf(false) }
-    var deleteAsk by remember { mutableStateOf(false) }
+private fun ShelfStatsLine(refreshTick: Int) {
+    var tick by remember { mutableIntStateOf(0) }
+    val stats by produceState(emptyList<ShelfStore.DayStat>(), tick, refreshTick) {
+        value = withContext(Dispatchers.IO) { ShelfStore.statsFor(null, 7) }
+    }
+    val minutes = stats.sumOf { it.durationMs } / 60_000
     Row(
-        Modifier.fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = { menu = true })
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Surface(
-            shape = MaterialTheme.shapes.small,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            modifier = Modifier.size(48.dp, 64.dp),
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (shelf.lockPassword.isNotBlank()) {
-                    Icon(Icons.Filled.Lock, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                } else {
-                    Text(
-                        shelf.name.take(1),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                }
+        Text(
+            if (minutes > 0) "最近 7 天阅读 $minutes 分钟" else "书架 · 全部都是本机原文件的引用",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = { tick++ }, modifier = Modifier.size(28.dp)) {
+            Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/** 我的书架：书柜式陈列，点封面格进书架，长按出管理菜单。 */
+@Composable
+private fun MyShelvesGrid(
+    shelves: List<ShelfStore.Shelf>,
+    refreshTick: Int,
+    onOpen: (ShelfStore.Shelf) -> Unit,
+    onCreate: () -> Unit,
+    onChanged: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val books = rememberShelfBooks(refreshTick, 0)
+    var menuFor by remember { mutableStateOf<ShelfStore.Shelf?>(null) }
+    var renameTarget by remember { mutableStateOf<ShelfStore.Shelf?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var privacyTarget by remember { mutableStateOf<ShelfStore.Shelf?>(null) }
+
+    if (shelves.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("还没有书架", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "把正在看、已看完的书分门别类；不会改动原文件",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = onCreate) { Text("新建书架") }
             }
         }
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
+        return
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(shelves, key = { it.id }) { shelf ->
+                ShelfCard(
+                    shelf = shelf,
+                    books = books,
+                    onClick = { onOpen(shelf) },
+                    onLongClick = { menuFor = shelf },
+                )
+            }
+        }
+        Surface(
+            onClick = onCreate,
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            shadowElevation = 6.dp,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("新建书架", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+
+    menuFor?.let { shelf ->
+        DropdownMenu(expanded = true, onDismissRequest = { menuFor = null }) {
+            DropdownMenuItem(
+                text = { Text("重命名") },
+                onClick = {
+                    renameTarget = shelf; renameText = shelf.name; menuFor = null
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("隐私 / 隐藏") },
+                onClick = { privacyTarget = shelf; menuFor = null },
+            )
+            DropdownMenuItem(
+                text = { Text("删除书架") },
+                onClick = {
+                    menuFor = null
+                    scope.launch {
+                        withContext(Dispatchers.IO) { ShelfStore.deleteShelf(shelf.id) }
+                        onChanged()
+                        Toast.makeText(context, "已删除书架，源文件和阅读历史保留", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
+        }
+    }
+
+    renameTarget?.let { shelf ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("重命名书架") },
+            text = {
+                OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (renameText.isNotBlank()) {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { ShelfStore.renameShelf(shelf.id, renameText.trim()) }
+                            onChanged()
+                        }
+                    }
+                    renameTarget = null
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("取消") } },
+        )
+    }
+
+    privacyTarget?.let { shelf -> PrivacyDialog(shelf = shelf, onDismiss = { privacyTarget = null }, onChanged = onChanged) }
+}
+
+@Composable
+private fun ShelfCard(
+    shelf: ShelfStore.Shelf,
+    books: List<ShelfBook>,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val memberKeys by produceState(emptySet<String>(), shelf.id, books) {
+        value = withContext(Dispatchers.IO) { ShelfStore.memberKeys(shelf.id).toSet() }
+    }
+    val covers = remember(memberKeys, books) {
+        memberKeys.mapNotNull { key -> books.firstOrNull { it.chapterUrl == key } }.take(3)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shadowElevation = 2.dp,
+    ) {
+        Column(
+            Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(10.dp),
+        ) {
+            Box(
+                Modifier.fillMaxWidth().height(104.dp).background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    covers.forEach { book ->
+                        ShelfCover(book.coverModel, Modifier.size(42.dp, 62.dp))
+                        Spacer(Modifier.width(3.dp))
+                    }
+                    repeat(3 - covers.size) {
+                        Surface(
+                            Modifier.size(42.dp, 62.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        ) { }
+                        Spacer(Modifier.width(3.dp))
+                    }
+                }
+                if (shelf.lockPassword.isNotBlank() || shelf.hidden) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                    ) {
+                        Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Filled.Lock,
+                                null,
+                                Modifier.size(12.dp),
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            if (shelf.hidden) {
+                                Spacer(Modifier.width(3.dp))
+                                Text("隐", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+                // 木质托板：给书架卡片一点“柜子”的语义，而不是普通列表项。
+                Box(
+                    Modifier.fillMaxWidth().height(4.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
             Text(
                 shelf.name,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 buildString {
                     append("${shelf.bookCount} 本")
-                    if (shelf.hidden) append(" · 已隐藏")
                     if (shelf.description.isNotBlank()) append(" · ").append(shelf.description)
                 },
                 style = MaterialTheme.typography.labelSmall,
@@ -298,159 +471,302 @@ private fun ShelfListItem(shelf: ShelfStore.Shelf, onClick: () -> Unit, onDelete
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null) }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(
-                    text = { Text("删除书架") },
-                    onClick = { menu = false; deleteAsk = true },
-                )
-            }
-        }
-    }
-    if (deleteAsk) {
-        AlertDialog(
-            onDismissRequest = { deleteAsk = false },
-            title = { Text("删除书架「${shelf.name}」？") },
-            text = { Text("只删除这个书架和它的成员关系，源文件和阅读历史都不会被删除。") },
-            confirmButton = {
-                TextButton(onClick = { deleteAsk = false; onDeleted() }) { Text("删除") }
-            },
-            dismissButton = { TextButton(onClick = { deleteAsk = false }) { Text("取消") } },
-        )
     }
 }
 
-/** 书架详情：勾选成员书；一键加入 / 移出。 */
 @Composable
-private fun ShelfDetailSheet(
+private fun PrivacyDialog(
     shelf: ShelfStore.Shelf,
-    refreshTick: Int,
     onDismiss: () -> Unit,
-    onOpenReader: (String, Long?, Long?, Int) -> Unit,
-    onChange: () -> Unit,
+    onChanged: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var memberTick by remember { mutableIntStateOf(0) }
-    val memberKeys by produceState(emptySet<String>(), shelf.id, memberTick) {
+    var pin by remember { mutableStateOf("") }
+    var hint by remember { mutableStateOf(shelf.lockHint) }
+    var hidden by remember { mutableStateOf(shelf.hidden) }
+    var bio by remember { mutableStateOf(shelf.lockBiometric) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("「${shelf.name}」隐私设置") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { pin = it },
+                    singleLine = true,
+                    label = { Text(if (shelf.lockPassword.isNotBlank()) "留空保持原密码" else "打开密码（留空=不锁）") },
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(value = hint, onValueChange = { hint = it }, singleLine = true, label = { Text("密码提示") })
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = hidden, onCheckedChange = { hidden = it })
+                    Text("隐藏此书架（仅在这里标记，不删书）")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = bio, onCheckedChange = { bio = it })
+                    Text("偏好指纹解锁（本机支持时生效）")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        ShelfStore.setLock(
+                            shelf.id,
+                            if (pin.isBlank()) shelf.lockPassword else hashPin(pin),
+                            hint.trim(),
+                            bio,
+                        )
+                        ShelfStore.setHidden(shelf.id, hidden)
+                        ShelfStore.setPrivacyStyle(shelf.id, if (hidden) "hidden" else "normal")
+                    }
+                    onChanged()
+                }
+                onDismiss()
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/**
+ * 书架详情：进入后只显示这个书架里的书。
+ * 返回箭头、系统返回、侧滑返回全部走 onBack，退回「我的书架」，不会跳到来源页。
+ */
+@Composable
+private fun ShelfDetailPage(
+    shelf: ShelfStore.Shelf,
+    refreshTick: Int,
+    tick: Int,
+    onChanged: () -> Unit,
+    onBack: () -> Unit,
+    onOpenReader: (String, Long?, Long?, Int) -> Unit,
+    onOpenLocation: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var picker by rememberSaveable { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var renameDialog by remember { mutableStateOf(false) }
+    var renameText by remember { mutableStateOf(shelf.name) }
+    var privacyDialog by remember { mutableStateOf(false) }
+    var deleteAsk by remember { mutableStateOf(false) }
+    var localTick by remember { mutableIntStateOf(0) }
+
+    val currentShelf by produceState(shelf, shelf.id, tick, refreshTick) {
+        value = withContext(Dispatchers.IO) { ShelfStore.allShelves().firstOrNull { it.id == shelf.id } ?: shelf }
+    }
+    val memberKeys by produceState(emptySet<String>(), shelf.id, localTick, tick) {
         value = withContext(Dispatchers.IO) { ShelfStore.memberKeys(shelf.id).toSet() }
     }
-    val books = rememberShelfBooks(refreshTick, memberTick)
+    val books = rememberShelfBooks(refreshTick, localTick + tick)
 
-    var query by remember { mutableStateOf("") }
-    var rename by remember { mutableStateOf(false) }
-    var renameText by remember { mutableStateOf(shelf.name) }
-    var lockDialog by remember { mutableStateOf(false) }
-    var pin by remember { mutableStateOf("") }
-    var pinHint by remember { mutableStateOf(shelf.lockHint) }
-    var bio by remember { mutableStateOf(shelf.lockBiometric) }
-    var hidden by remember { mutableStateOf(shelf.hidden) }
-
-    fun toggle(bookKey: String, checked: Boolean) {
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                if (checked) ShelfStore.addMember(shelf.id, bookKey)
-                else ShelfStore.removeMember(shelf.id, bookKey)
-            }
-            memberTick++
-            onChange()
-        }
+    fun reload() {
+        localTick++
+        onChanged()
     }
 
-    fun saveSettings() {
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                val finalPin = if (pin.isBlank()) shelf.lockPassword else hashPin(pin)
-                ShelfStore.setLock(shelf.id, finalPin, pinHint.trim(), bio)
-                ShelfStore.setHidden(shelf.id, hidden)
-            }
-            onChange()
+    BackHandler(enabled = true) {
+        when {
+            deleteAsk -> deleteAsk = false
+            renameDialog -> renameDialog = false
+            privacyDialog -> privacyDialog = false
+            picker -> picker = false
+            else -> onBack()
         }
-    }
-
-    val visible = remember(books, memberKeys, query) {
-        val q = query.trim()
-        books.filter { q.isBlank() || it.rep.chapterName.contains(q, true) || it.chapterUrl.contains(q, true) }
-            .sortedWith(compareByDescending<ShelfBook> { it.chapterUrl in memberKeys }.thenBy { it.rep.chapterName })
     }
 
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onDismiss) { Text("返回") }
-            Text(
-                shelf.name,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            IconButton(onClick = { renameText = shelf.name; rename = true }) { Icon(Icons.Filled.Edit, null) }
-            IconButton(onClick = {
-                pin = ""; pinHint = shelf.lockHint; bio = shelf.lockBiometric; hidden = shelf.hidden
-                lockDialog = true
-            }) { Icon(Icons.Filled.Lock, null) }
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回我的书架")
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    currentShelf.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${currentShelf.bookCount} 本 · 原文件引用",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Box {
+                var menu by remember { mutableStateOf(false) }
+                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null) }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("重命名书架") },
+                        onClick = { menu = false; renameText = currentShelf.name; renameDialog = true },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("隐私 / 隐藏") },
+                        onClick = { menu = false; privacyDialog = true },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("退出书架（返回）") },
+                        onClick = { menu = false; onBack() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除书架") },
+                        onClick = { menu = false; deleteAsk = true },
+                    )
+                }
+            }
         }
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            singleLine = true,
-            placeholder = { Text("搜索书名 / 路径，勾选加入书架") },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        )
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(visible, key = { it.chapterUrl }) { book ->
-                val checked = book.chapterUrl in memberKeys
-                Row(
-                    Modifier.fillMaxWidth()
-                        .combinedClickable(
-                            onClick = { toggle(book.chapterUrl, !checked) },
-                            onLongClick = {
-                                if (book.available) {
-                                    onOpenReader(
-                                        book.chapterUrl,
-                                        book.rep.mangaId,
-                                        book.rep.chapterId,
-                                        book.rep.lastPageRead.toInt(),
-                                    )
-                                }
+
+        if (picker) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("已选 ${selected.size} 本", modifier = Modifier.weight(1f))
+                TextButton(onClick = { selected = books.map { it.chapterUrl }.toSet() }) { Text("全选") }
+                Button(onClick = {
+                    val keys = selected
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            keys.forEach { ShelfStore.addMember(shelf.id, it) }
+                        }
+                        reload()
+                    }
+                    selected = emptySet()
+                    picker = false
+                }) { Text("加入") }
+                TextButton(onClick = { picker = false }) { Text("取消") }
+            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                label = { Text("搜索书名 / 路径") },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+            val q = query.trim()
+            val candidates = books.filter { q.isBlank() || it.rep.chapterName.contains(q, true) || it.chapterUrl.contains(q, true) }
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(candidates, key = { it.chapterUrl }) { book ->
+                    Row(
+                        Modifier.fillMaxWidth().combinedClickable(onClick = {
+                            selected = if (book.chapterUrl in selected) selected - book.chapterUrl else selected + book.chapterUrl
+                        }).padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = book.chapterUrl in selected,
+                            onCheckedChange = {
+                                selected = if (it) selected + book.chapterUrl else selected - book.chapterUrl
                             },
                         )
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = checked, onCheckedChange = { toggle(book.chapterUrl, it) })
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            book.rep.chapterName.ifBlank { book.chapterUrl.substringAfterLast('/') },
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            buildString {
-                                append(book.rep.mangaTitle)
-                                if (book.totalPages > 0) append(" · ${book.rep.lastPageRead + 1}/${book.totalPages} 页")
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Spacer(Modifier.width(8.dp))
+                        ShelfCover(book.coverModel, Modifier.size(34.dp, 46.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                book.rep.chapterName.ifBlank { book.chapterUrl.substringAfterLast('/') },
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                if (book.chapterUrl in memberKeys) "已在此书架" else book.rep.mangaTitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+        } else {
+            val members = books.filter { it.chapterUrl in memberKeys }
+            if (members.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("这个书架还是空的")
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = { picker = true }) { Text("从全部书籍添加") }
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            } else {
+                Box(Modifier.fillMaxSize()) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(members, key = { it.chapterUrl }) { book ->
+                            Column(
+                                Modifier.combinedClickable(
+                                    onClick = {
+                                        onOpenReader(
+                                            book.chapterUrl,
+                                            book.rep.mangaId,
+                                            book.rep.chapterId,
+                                            book.rep.lastPageRead.toInt(),
+                                        )
+                                    },
+                                    onLongClick = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { ShelfStore.removeMember(shelf.id, book.chapterUrl) }
+                                            reload()
+                                            Toast.makeText(context, "已从书架移除（原文件保留）", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                ),
+                            ) {
+                                ShelfCover(book.coverModel, Modifier.fillMaxWidth().height(150.dp))
+                                Text(
+                                    book.rep.chapterName.ifBlank { book.chapterUrl.substringAfterLast('/') },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    if (book.totalPages > 0) "${book.rep.lastPageRead + 1}/${book.totalPages}" else "继续阅读",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = { picker = true },
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("添加书籍", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
             }
         }
     }
 
-    if (rename) {
+    if (renameDialog) {
         AlertDialog(
-            onDismissRequest = { rename = false },
+            onDismissRequest = { renameDialog = false },
             title = { Text("重命名书架") },
             text = { OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true) },
             confirmButton = {
@@ -458,83 +774,39 @@ private fun ShelfDetailSheet(
                     if (renameText.isNotBlank()) {
                         scope.launch {
                             withContext(Dispatchers.IO) { ShelfStore.renameShelf(shelf.id, renameText.trim()) }
-                            onChange()
+                            reload()
                         }
                     }
-                    rename = false
+                    renameDialog = false
                 }) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { rename = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { renameDialog = false }) { Text("取消") } },
         )
     }
-
-    if (lockDialog) {
+    if (privacyDialog) {
+        PrivacyDialog(shelf = currentShelf, onDismiss = { privacyDialog = false }, onChanged = { reload() })
+    }
+    if (deleteAsk) {
         AlertDialog(
-            onDismissRequest = { lockDialog = false },
-            title = { Text("书架隐私设置") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = pin,
-                        onValueChange = { pin = it },
-                        singleLine = true,
-                        placeholder = { Text(if (shelf.lockPassword.isNotBlank()) "留空保持原密码" else "密码（留空=不锁定）") },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = pinHint, onValueChange = { pinHint = it }, singleLine = true, placeholder = { Text("密码提示（可选）") })
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = hidden, onCheckedChange = { hidden = it })
-                        Text("在书架列表中标记为隐藏")
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = bio, onCheckedChange = { bio = it })
-                        Text("记录指纹解锁偏好")
-                    }
-                }
-            },
+            onDismissRequest = { deleteAsk = false },
+            title = { Text("删除书架「${currentShelf.name}」？") },
+            text = { Text("只删除书架和成员关系，原文件与阅读历史都保留。") },
             confirmButton = {
-                TextButton(onClick = { saveSettings(); lockDialog = false }) { Text("保存") }
+                TextButton(onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { ShelfStore.deleteShelf(shelf.id) }
+                        reload()
+                        onBack()
+                    }
+                    deleteAsk = false
+                }) { Text("删除") }
             },
-            dismissButton = { TextButton(onClick = { lockDialog = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { deleteAsk = false }) { Text("取消") } },
         )
     }
 }
 
-/**
- * 本周阅读条：显示最近 7 天、30 天的时长 / 会话 / 翻页，来自 reading_logs 真表。
- * 显示在「全部」分区统计卡下方。
- */
-@Composable
-internal fun WeeklyReadingStrip(refreshTick: Int) {
-    var tick by remember { mutableIntStateOf(0) }
-    val stats by produceState(emptyList<ShelfStore.DayStat>(), tick, refreshTick) {
-        value = withContext(Dispatchers.IO) { ShelfStore.statsFor(null, 30) }
-    }
-    val todayEpoch = System.currentTimeMillis() / (24L * 60 * 60 * 1000)
-    val weekMs = remember(stats) { stats.filter { it.epochDay >= todayEpoch - 6 }.sumOf { it.durationMs } }
-    val weekSessions = remember(stats) { stats.filter { it.epochDay >= todayEpoch - 6 }.sumOf { it.sessions } }
-    val weekTurns = remember(stats) { stats.filter { it.epochDay >= todayEpoch - 6 }.sumOf { it.pageTurns } }
-
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            buildString {
-                append("最近 7 天 ").append(formatReadDuration(weekMs))
-                if (weekSessions > 0) append(" · ").append(weekSessions).append(" 次阅读")
-                if (weekTurns > 0) append(" · ").append(weekTurns).append(" 页")
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
-        TextButton(onClick = { tick++ }) { Text("刷新") }
-    }
-}
-
-/** 简单不可逆哈希，避免明文密码落库。书架遮挡用途，非高强度加密场景。 */
+/** 简单不可逆哈希，避免明文密码落库；仅用于书架遮挡，不是高强度加密。 */
 private fun hashPin(pin: String): String {
     if (pin.isBlank()) return ""
     var h = 1469598103934665603UL

@@ -5,6 +5,15 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.3" changeDate="December 5,2026">
+        <changelogtext>[b]Komiho 1.9.3[/b]</changelogtext>
+        <changelogtext>[b]重做[/b] 底部固定「書架 / 續讀 / 歷史 / 檔案」四個入口，書架不再重複「繼續」</changelogtext>
+        <changelogtext>[b]重做[/b] 「全部」改為封面牆（來源角標 + 進度膠囊），「我的書架」改為書櫃卡片陳列</changelogtext>
+        <changelogtext>[b]重做[/b] 書架詳情為獨立頁面，返回鍵 / 側滑返回統一回到「我的書架」，不再跳到來源頁</changelogtext>
+        <changelogtext>[b]重做[/b] 詳情內加入 / 移出書籍，長按封面移出書架且不動原檔</changelogtext>
+        <changelogtext>[b]重做[/b] 續讀頁頂部大卡 + 其他正在讀的書</changelogtext>
+        <changelogtext>[b]修復[/b] 從書架 / 續讀打開書後返回落到檔案瀏覽；統計橫幅與篩選條堆疊造成的雜亂</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.2" changeDate="December 5,2026">
         <changelogtext>[b]Komiho 1.9.2[/b]</changelogtext>
         <changelogtext>[b]重做[/b] 書架頂部改為「全部 / 繼續 / 我的書架」三分區</changelogtext>

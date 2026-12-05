@@ -591,9 +591,9 @@ internal enum class MainTab(
         !fileOnly
     }
 
-    /** 文件型来源下设置仍是可路由页面，但不占底部导航位。 */
+    /** 文件型来源下只保留四个顶层入口：书架 / 续读 / 历史 / 文件。设置与书签仍可路由。 */
     fun showInNavigationBar(isFileSource: Boolean): Boolean =
-        !(isFileSource && this == Settings)
+        if (!isFileSource) true else this in setOf(Shelf, Continue, History, Browse)
 
     @Composable
     fun labelText(): String = composeStringResource(labelRes)
@@ -821,7 +821,13 @@ private fun KomgaMainScreen(
     val currentSourceEntry = sourceEntries.firstOrNull { it.id == currentSourceId } ?: sourceEntries.first()
     val currentIsFileSource = currentSourceEntry.kind.isFileSource
     val visibleTabs = remember(currentIsFileSource) {
-        MainTab.entries.filter { it.visibleFor(currentIsFileSource) }
+        if (currentIsFileSource) {
+            // Komiho 1.9.3: 底部顺序固定为 书架 / 续读 / 历史 / 文件，
+            // 书签与设置仍可路由，但不再挤占底部导航位。
+            listOf(MainTab.Shelf, MainTab.Continue, MainTab.History, MainTab.Browse, MainTab.Bookmarks, MainTab.Settings)
+        } else {
+            MainTab.entries.filter { it.visibleFor(false) }
+        }
     }
     // Komiho: 冷启动落点（设置入口：来源管理 → 启动）。
     // startupApplied 用 rememberSaveable：只有**真正冷启动**（savedInstanceState 为空）才会是 false；
@@ -1221,8 +1227,17 @@ private fun KomgaMainScreen(
     // 来源管理流程（AddSourceFlow）打开时由它自己的 BackHandler 接管返回键，这里让位。
     val firstTabOrdinal = visibleTabs.first().ordinal
     // SY <--
+    // Komiho 1.9.3: 底部四个入口（书架/续读/历史/文件）都是顶层页面，
+    // 系统返回不应该从其中任何一个跳回「来源仪表盘」。书架详情由 ShelfDetailPage
+    // 自己的 BackHandler 逐层 pop；这里只处理搜索/菜单和旧的 Komga 来源子页。
+    val topLevelTabOrdinals = setOf(
+        MainTab.Shelf.ordinal,
+        MainTab.Continue.ordinal,
+        MainTab.History.ordinal,
+        MainTab.Browse.ordinal,
+    )
     val interceptBack = !showAddSource && (searchOpen || shelfMenuOpen ||
-        (isRootActivity && currentTab != firstTabOrdinal))
+        (isRootActivity && currentTab != firstTabOrdinal && currentTab !in topLevelTabOrdinals))
     BackHandler(enabled = interceptBack) {
         when {
             searchOpen -> searchOpen = false
@@ -1518,22 +1533,24 @@ private fun KomgaMainScreen(
                     ?: MainTab.Browse
                 when (safeTab) {
                     // Komiho 1.9.1: 文件型来源的新书架 / 续读。
+                    // Komiho 1.9.3: 从书架/续读打开书，关掉阅读器后必须回到原入口；
+                    // 之前的 { openLocationInApp(url) } 会把用户扔到文件浏览 tab。
                     MainTab.Shelf -> NewShelfTab(
                         refreshTick = refreshTick,
                         onOpenFileTab = { currentTab = MainTab.Browse.ordinal },
-                        onOpenReader = { url, mangaId, chapterId, page ->
+                        onOpenReader = { _, mangaId, chapterId, page ->
                             openReaderAfterNav(
                                 ReaderActivity.newIntent(context, mangaId, chapterId, page),
-                            ) { openLocationInApp(url) }
+                            ) { }
                         },
                         onOpenLocation = { openLocationInApp(it) },
                     )
                     MainTab.Continue -> NewContinueTab(
                         refreshTick = refreshTick,
-                        onOpenReader = { url, mangaId, chapterId, page ->
+                        onOpenReader = { _, mangaId, chapterId, page ->
                             openReaderAfterNav(
                                 ReaderActivity.newIntent(context, mangaId, chapterId, page),
-                            ) { openLocationInApp(url) }
+                            ) { }
                         },
                         onOpenLocation = { openLocationInApp(it) },
                     )

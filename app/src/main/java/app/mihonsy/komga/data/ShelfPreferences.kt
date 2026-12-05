@@ -42,6 +42,12 @@ object ShelfPreferences {
     val sort = prefs.getEnum("shelf_sort", ShelfSort.LAST_READ)
     val viewMode = prefs.getEnum("shelf_view_mode", ShelfViewMode.LIST)
 
+    /** 网格列数（横向）；默认 3，可设 1–8。 */
+    val gridColumns = prefs.getInt("shelf_grid_columns", 3)
+
+    /** 网格一屏行数（纵向）；0 = 自动（沿用原固定高度）。 */
+    val gridRows = prefs.getInt("shelf_grid_rows", 0)
+
     private val hiddenPref = prefs.getStringSet("shelf_hidden_refs", emptySet())
     private val finishedPref = prefs.getStringSet("shelf_finished_refs", emptySet())
 

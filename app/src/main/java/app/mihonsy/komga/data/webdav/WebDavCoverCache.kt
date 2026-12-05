@@ -7,7 +7,7 @@ import app.mihonsy.komga.data.remote.CacheLimits
 import app.mihonsy.komga.data.remote.CachingArchiveHandle
 import app.mihonsy.komga.data.remote.RemotePageCache
 // SY <--
-import eu.kanade.tachiyomi.data.coil.decodeCoverBitmap
+import eu.kanade.tachiyomi.data.coil.decodeCoverBitmapCropped
 import eu.kanade.tachiyomi.util.pickCoverFirstImage
 import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
 import eu.kanade.tachiyomi.util.mobi.MobiExtractor
@@ -119,7 +119,7 @@ object WebDavCoverCache {
         if (fullUrl.isNullOrBlank()) return null
         val dir = File(context.filesDir, DIR).apply { mkdirs() }
         // v2 前缀：封面口径修正（存储序→自然序）后旧缓存内容可能是错误页面，直接作废重生成。
-        return File(dir, "v2-" + sha256(fullUrl) + ".jpg")
+        return File(dir, "v3-" + sha256(fullUrl) + ".jpg")
     }
 
     /** 只读缓存、不触发生成。**与档位无关**：档位 0（关闭）只表示不再拉取新封面，
@@ -455,9 +455,9 @@ object WebDavCoverCache {
         bmp.recycle()
     }
 
-    /** 采样解码统一走 [decodeCoverBitmap]（AVIF/JXL 交给 ImageDecoder；失败写一条诊断日志）。 */
+    /** 1.9.4：条漫按 2:3 裁首页顶部，普通漫画口径不变。 */
     private fun decodeSampled(open: () -> ByteArrayInputStream, maxPx: Int): Bitmap? =
-        decodeCoverBitmap("webdav cover", maxPx, open)
+        decodeCoverBitmapCropped("webdav cover", maxPx, open)
 
     private fun sha256(s: String): String {
         val md = MessageDigest.getInstance("SHA-256")

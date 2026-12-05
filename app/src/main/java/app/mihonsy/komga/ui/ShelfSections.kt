@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -58,7 +59,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalConfiguration
+import app.mihonsy.komga.data.ShelfPreferences
 import app.mihonsy.komga.data.ShelfStore
+import app.mihonsy.komga.data.isShelfFolderKey
+import app.mihonsy.komga.data.shelfFolderKey
+import app.mihonsy.komga.data.shelfFolderPath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,9 +85,13 @@ private enum class ShelfSection { ALL, MINES }
 @Composable
 internal fun NewShelfTab(
     refreshTick: Int,
+    searchOpen: Boolean,
+    onCloseSearch: () -> Unit,
     onOpenFileTab: () -> Unit,
     onOpenReader: (String, Long?, Long?, Int) -> Unit,
     onOpenLocation: (String) -> Unit,
+    onOpenFolder: (String) -> Unit,
+    onAddFolder: (Long) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -122,12 +133,13 @@ internal fun NewShelfTab(
             onBack = { openShelfId = -1L },
             onOpenReader = onOpenReader,
             onOpenLocation = onOpenLocation,
+            onOpenFolder = onOpenFolder,
+            onAddFolder = onAddFolder,
         )
         return
     }
 
     Column(Modifier.fillMaxSize()) {
-        ShelfStatsLine(refreshTick)
         TabRow(selectedTabIndex = section.ordinal) {
             Tab(
                 selected = section == ShelfSection.ALL,
@@ -142,7 +154,15 @@ internal fun NewShelfTab(
         }
 
         when (section) {
-            ShelfSection.ALL -> AllBooksTab(refreshTick, onOpenFileTab, onOpenReader, onOpenLocation)
+            ShelfSection.ALL -> AllBooksTab(
+                refreshTick = refreshTick,
+                searchOpen = searchOpen,
+                onCloseSearch = onCloseSearch,
+                onOpenFileTab = onOpenFileTab,
+                onOpenReader = onOpenReader,
+                onOpenLocation = onOpenLocation,
+                onOpenFolder = onOpenFolder,
+            )
             ShelfSection.MINES -> MyShelvesGrid(
                 shelves = shelves,
                 refreshTick = refreshTick,
@@ -239,30 +259,6 @@ internal fun NewShelfTab(
             },
             dismissButton = { TextButton(onClick = { unlockShelfId = -1L }) { Text("取消") } },
         )
-    }
-}
-
-/** 顶栏下方一条统计信息：不抢书的视觉重心。 */
-@Composable
-private fun ShelfStatsLine(refreshTick: Int) {
-    var tick by remember { mutableIntStateOf(0) }
-    val stats by produceState(emptyList<ShelfStore.DayStat>(), tick, refreshTick) {
-        value = withContext(Dispatchers.IO) { ShelfStore.statsFor(null, 7) }
-    }
-    val minutes = stats.sumOf { it.durationMs } / 60_000
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            if (minutes > 0) "最近 7 天阅读 $minutes 分钟" else "书架 · 全部都是本机原文件的引用",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
-        IconButton(onClick = { tick++ }, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
-        }
     }
 }
 
@@ -545,6 +541,8 @@ private fun ShelfDetailPage(
     onBack: () -> Unit,
     onOpenReader: (String, Long?, Long?, Int) -> Unit,
     onOpenLocation: (String) -> Unit,
+    onOpenFolder: (String) -> Unit,
+    onAddFolder: (Long) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -564,6 +562,17 @@ private fun ShelfDetailPage(
         value = withContext(Dispatchers.IO) { ShelfStore.memberKeys(shelf.id).toSet() }
     }
     val books = rememberShelfBooks(refreshTick, localTick + tick)
+    val folderPaths = remember(memberKeys) {
+        memberKeys.filter(::isShelfFolderKey).map(::shelfFolderPath)
+    }
+    val columns by remember { ShelfPreferences.gridColumns }.changes().collectAsState(ShelfPreferences.gridColumns.get())
+    val rows by remember { ShelfPreferences.gridRows }.changes().collectAsState(ShelfPreferences.gridRows.get())
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val detailCoverHeight = if (rows > 0) {
+        ((screenHeight - 250.dp) / rows).coerceIn(64.dp, 300.dp)
+    } else {
+        150.dp
+    }
 
     fun reload() {
         localTick++
@@ -575,7 +584,7 @@ private fun ShelfDetailPage(
             deleteAsk -> deleteAsk = false
             renameDialog -> renameDialog = false
             privacyDialog -> privacyDialog = false
-            picker -> picker = false
+            picker -> { picker = false; selected = emptySet(); query = "" }
             else -> onBack()
         }
     }
@@ -644,8 +653,13 @@ private fun ShelfDetailPage(
                     selected = emptySet()
                     picker = false
                 }) { Text("加入") }
-                TextButton(onClick = { picker = false }) { Text("取消") }
+                TextButton(onClick = { picker = false; selected = emptySet() }) { Text("取消") }
             }
+            TextButton(onClick = {
+                picker = false
+                selected = emptySet()
+                onAddFolder(shelf.id)
+            }) { Text("从原文件目录添加文件夹（可含子目录）") }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -691,23 +705,42 @@ private fun ShelfDetailPage(
             }
         } else {
             val members = books.filter { it.chapterUrl in memberKeys }
-            if (members.isEmpty()) {
+            if (members.isEmpty() && folderPaths.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("这个书架还是空的")
                         Spacer(Modifier.height(12.dp))
                         Button(onClick = { picker = true }) { Text("从全部书籍添加") }
+                        Spacer(Modifier.height(8.dp))
+                        Button(onClick = { onAddFolder(shelf.id) }) { Text("添加文件夹") }
                     }
                 }
             } else {
                 Box(Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
+                        columns = GridCells.Fixed(columns.coerceIn(1, 8)),
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        items(folderPaths, key = { "dir:$it" }) { path ->
+                            ShelfFolderCard(
+                                path = path,
+                                coverHeight = detailCoverHeight,
+                                selected = false,
+                                onClick = { onOpenFolder(path) },
+                                onLongClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            ShelfStore.removeMember(shelf.id, shelfFolderKey(path))
+                                        }
+                                        reload()
+                                        Toast.makeText(context, "已从书架移除文件夹（原目录保留）", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            )
+                        }
                         items(members, key = { it.chapterUrl }) { book ->
                             Column(
                                 Modifier.combinedClickable(
@@ -741,6 +774,22 @@ private fun ShelfDetailPage(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                        }
+                    }
+                    Surface(
+                        onClick = { onAddFolder(shelf.id) },
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.align(Alignment.BottomStart).padding(16.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.Folder, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("文件夹", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                     Surface(

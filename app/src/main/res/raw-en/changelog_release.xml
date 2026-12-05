@@ -6,6 +6,15 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.4" changeDate="December 5, 2026">
+        <changelogtext>[b]Komiho 1.9.4[/b]</changelogtext>
+        <changelogtext>[b]Removed[/b] the shelf hint line and its redundant plus button</changelogtext>
+        <changelogtext>[b]Improved[/b] toolbar search icon; configurable grid columns and rows</changelogtext>
+        <changelogtext>[b]Fixed[/b] blurry webtoon covers by cropping the top of page one in 2:3</changelogtext>
+        <changelogtext>[b]Improved[/b] multi-select layout and Back behavior (exits selection first)</changelogtext>
+        <changelogtext>[b]Added[/b] folders (including nested ones) as shelf entries and from the file browser</changelogtext>
+        <changelogtext>[b]Fixed[/b] total reading time survives deletion; removed the redundant kept-deleted stat</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.3" changeDate="December 5, 2026">
         <changelogtext>[b]Komiho 1.9.3[/b]</changelogtext>
         <changelogtext>[b]Changed[/b] Four fixed top-level entries: Shelf / Continue / History / Files; Continue is no longer duplicated inside Shelf</changelogtext>

@@ -5,7 +5,7 @@ import android.graphics.Bitmap
 import app.mihonsy.komga.data.remote.CacheLimits
 import app.mihonsy.komga.data.remote.CachingArchiveHandle
 import app.mihonsy.komga.data.remote.RemotePageCache
-import eu.kanade.tachiyomi.data.coil.decodeCoverBitmap
+import eu.kanade.tachiyomi.data.coil.decodeCoverBitmapCropped
 import eu.kanade.tachiyomi.util.mobi.MobiExtractor
 import eu.kanade.tachiyomi.util.pickCoverFirstImage
 import tachiyomi.source.local.io.Format
@@ -48,7 +48,7 @@ object SmbCoverCache {
     private fun coverFile(context: Context, chapterUrl: String): File {
         val dir = File(context.filesDir, DIR).apply { mkdirs() }
         // v2 前缀：封面选取规则改为 cover 优先（此前是自然序第一），旧缓存口径不同，作废重生成。
-        return File(dir, "v2-" + sha256(chapterUrl) + ".jpg")
+        return File(dir, "v3-" + sha256(chapterUrl) + ".jpg")
     }
 
     /** 已生成的封面文件（历史/书签行用；null = 显示占位图标，不发请求）。 */
@@ -237,9 +237,9 @@ object SmbCoverCache {
         bmp.recycle()
     }
 
-    /** 采样解码统一走 [decodeCoverBitmap]（AVIF/JXL 交给 ImageDecoder；失败写一条诊断日志）。 */
+    /** 1.9.4：条漫按 2:3 裁首页顶部，普通漫画口径不变。 */
     private fun decodeSampled(open: () -> ByteArrayInputStream, maxPx: Int): Bitmap? =
-        decodeCoverBitmap("smb cover", maxPx, open)
+        decodeCoverBitmapCropped("smb cover", maxPx, open)
 
     private fun sha256(s: String): String {
         val md = MessageDigest.getInstance("SHA-256")

@@ -1,5 +1,16 @@
 # Komiho Changelog
 
+## v1.9.4 (2026-12-05)
+
+- Removed the "Shelf · all references to local files" hint line and its redundant plus button
+- Moved book search into a toolbar magnifier icon next to the add button; the input row only appears when opened
+- Added configurable grid columns and rows per screen (shelf overflow menu → Grid layout)
+- Fixed blurry webtoon covers: crop the top of page one at native resolution in a 2:3 ratio; regular covers unchanged
+- Improved multi-select layout into two rows; Back now exits multi-select instead of closing the app
+- Added "Add to shelf (incl. subfolders)" to long-pressed folders in the file browser — path reference only
+- Added folder entries to shelves, including nested folders; tapping one opens that directory
+- Fixed total reading time so it survives file/record deletion; removed the redundant "kept deleted" stat
+
 ## v1.9.3 (2026-12-05)
 
 - Redesigned shelf information architecture: four fixed top-level entries — Shelf / Continue / History / Files. "Continue" is no longer duplicated inside the shelf

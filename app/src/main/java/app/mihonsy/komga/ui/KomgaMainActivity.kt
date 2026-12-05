@@ -233,6 +233,8 @@ import app.mihonsy.komga.data.KomgaDbBridge
 import app.mihonsy.komga.data.KomgaConnection
 import app.mihonsy.komga.data.KomgaPreferences
 import app.mihonsy.komga.data.SourceVisibilityStore
+import app.mihonsy.komga.data.ShelfStore
+import app.mihonsy.komga.data.shelfFolderKey
 // SY --> Komiho: KomgaConnection.displayName()（名称空则回落 host），来源列表按连接展开时用。
 import app.mihonsy.komga.data.displayName
 // SY <--
@@ -732,6 +734,10 @@ private fun KomgaMainScreen(
     // 本地条目 → 本地浏览 navRequest（相对当前根的路径）；WebDAV 条目 → 对应连接浏览
     // 的 navRequest（目录 URL）。
     var localBrowseNavRequest by remember { mutableStateOf<String?>(null) }
+    // 1.9.4：书架搜索（与 Komga 来源搜索分开）；文件夹加入书架的目标/待选路径。
+    var shelfSearchOpen by remember { mutableStateOf(false) }
+    var pendingShelfFolder by remember { mutableStateOf<String?>(null) }
+    var pendingShelfTargetId by remember { mutableStateOf<Long?>(null) }
     var webdavBrowseNavRequest by remember { mutableStateOf<String?>(null) }
     // SY --> Komiho Phase7: SMB 浏览的「打开文件位置」跳转请求（共享内相对路径）。
     var smbBrowseNavRequest by remember { mutableStateOf<String?>(null) }
@@ -1207,6 +1213,8 @@ private fun KomgaMainScreen(
     // Close the search field when switching tabs (it is not shown on Settings).
     LaunchedEffect(currentTab) {
         searchOpen = false
+        shelfSearchOpen = false
+        if (currentTab != MainTab.Browse.ordinal) pendingShelfTargetId = null
     }
 
     // 统一返回手势处理：KomgaMainActivity 通常是 task 根 Activity，内部 4 个 tab +
@@ -1236,11 +1244,12 @@ private fun KomgaMainScreen(
         MainTab.History.ordinal,
         MainTab.Browse.ordinal,
     )
-    val interceptBack = !showAddSource && (searchOpen || shelfMenuOpen ||
+    val interceptBack = !showAddSource && (searchOpen || shelfSearchOpen || shelfMenuOpen ||
         (isRootActivity && currentTab != firstTabOrdinal && currentTab !in topLevelTabOrdinals))
     BackHandler(enabled = interceptBack) {
         when {
             searchOpen -> searchOpen = false
+            shelfSearchOpen -> shelfSearchOpen = false
             shelfMenuOpen -> shelfMenuOpen = false
             currentTab != firstTabOrdinal -> currentTab = firstTabOrdinal
         }
@@ -1470,6 +1479,13 @@ private fun KomgaMainScreen(
                                 contentDescription = composeStringResource(R.string.shelf_add_file),
                             )
                         }
+                        // 1.9.4：书架搜索收进顶栏图标（与导入、设置同排），点开才出现输入行。
+                        androidx.compose.material3.IconButton(onClick = { shelfSearchOpen = !shelfSearchOpen }) {
+                            Icon(
+                                imageVector = if (shelfSearchOpen) Icons.Filled.Close else Icons.Filled.Search,
+                                contentDescription = if (shelfSearchOpen) composeStringResource(R.string.cd_close_search) else composeStringResource(R.string.cd_search),
+                            )
+                        }
                         androidx.compose.material3.IconButton(onClick = { onNavTabClick(MainTab.Settings) }) {
                             Icon(
                                 imageVector = Icons.Filled.Settings,
@@ -1537,6 +1553,8 @@ private fun KomgaMainScreen(
                     // 之前的 { openLocationInApp(url) } 会把用户扔到文件浏览 tab。
                     MainTab.Shelf -> NewShelfTab(
                         refreshTick = refreshTick,
+                        searchOpen = shelfSearchOpen,
+                        onCloseSearch = { shelfSearchOpen = false },
                         onOpenFileTab = { currentTab = MainTab.Browse.ordinal },
                         onOpenReader = { _, mangaId, chapterId, page ->
                             openReaderAfterNav(
@@ -1544,6 +1562,16 @@ private fun KomgaMainScreen(
                             ) { }
                         },
                         onOpenLocation = { openLocationInApp(it) },
+                        onOpenFolder = { path ->
+                            val rel = localSourceFs.relativeFromBase(path) ?: path.trim('/')
+                            localBrowseNavRequest = "$rel/__dir__"
+                            selectSource(SourceEntry(SOURCE_ID_LOCAL, SourceKind.Local, localName))
+                            currentTab = MainTab.Browse.ordinal
+                        },
+                        onAddFolder = { shelfId ->
+                            pendingShelfTargetId = shelfId
+                            currentTab = MainTab.Browse.ordinal
+                        },
                     )
                     MainTab.Continue -> NewContinueTab(
                         refreshTick = refreshTick,
@@ -1661,6 +1689,20 @@ private fun KomgaMainScreen(
                             onSelectRoot = { storagePreferences.localBrowseRootPath.set(it) },
                             navRequest = localBrowseNavRequest,
                             onNavConsumed = { localBrowseNavRequest = null },
+                            onAddFolderToShelf = { path ->
+                                val target = pendingShelfTargetId
+                                if (target != null) {
+                                    pendingShelfTargetId = null
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            ShelfStore.addMember(target, shelfFolderKey(path))
+                                        }
+                                        Toast.makeText(context, "已加入书架（原目录保留）", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    pendingShelfFolder = path
+                                }
+                            },
                         )
 
                         SourceKind.WebDav -> {
@@ -1830,6 +1872,17 @@ private fun KomgaMainScreen(
                     )
                 }
                 // SY <--
+                // 1.9.4：文件浏览长按文件夹后选择目标书架。
+                pendingShelfFolder?.let { path ->
+                    ShelfPickFolderDialog(
+                        path = path,
+                        onDismiss = { pendingShelfFolder = null },
+                        onDone = {
+                            pendingShelfFolder = null
+                            refreshSignal.update { it + 1 }
+                        },
+                    )
+                }
             }
         }
     }
@@ -5986,6 +6039,7 @@ private fun LocalSourceTab(
     onSelectRoot: (String) -> Unit,
     navRequest: String?,
     onNavConsumed: () -> Unit,
+    onAddFolderToShelf: (String) -> Unit,
 ) {
     if (localDir == null) {
         Column(
@@ -6026,6 +6080,7 @@ private fun LocalSourceTab(
         onSelectRoot = onSelectRoot,
         navRequest = navRequest,
         onNavConsumed = onNavConsumed,
+        onAddFolderToShelf = onAddFolderToShelf,
     )
 }
 
@@ -6411,6 +6466,7 @@ private fun LocalFileBrowser(
     onSelectRoot: (String) -> Unit,
     navRequest: String?,
     onNavConsumed: () -> Unit,
+    onAddFolderToShelf: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -6735,6 +6791,15 @@ private fun LocalFileBrowser(
                     if (!info.isDirectory) InfoRow("大小", formatFileSize(info.size))
                     InfoRow("修改时间", formatDateTime(info.lastModified))
                     InfoRow("路径", displayPath)
+                    // 1.9.4：文件夹可整目录加入书架（含二级子目录），只登记路径引用。
+                    if (info.isDirectory) {
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(onClick = {
+                            val path = displayPath.ifBlank { info.uni.uri.toString() }
+                            infoEntry = null
+                            onAddFolderToShelf(path)
+                        }) { Text("添加至书架（含子目录）") }
+                    }
                 }
             },
             confirmButton = {
@@ -11418,7 +11483,6 @@ private fun DashboardRecentRow(
 internal fun ReadingStatsCard(
     totalDurationMs: Long,
     bookCount: Int,
-    deletedCount: Int,
 ) {
     Card(
         modifier = Modifier
@@ -11441,10 +11505,6 @@ internal fun ReadingStatsCard(
             StatColumn(
                 value = bookCount.toString(),
                 label = composeStringResource(R.string.history_stat_books),
-            )
-            StatColumn(
-                value = deletedCount.toString(),
-                label = composeStringResource(R.string.history_stat_deleted),
             )
         }
     }
@@ -11538,12 +11598,10 @@ private fun HistoryTabLocal(
             .sortedByDescending { it.rep.readAt?.time ?: 0L }
     }
 
-    // SY --> Komiho 轻量阅读统计：总时长取全部会话 time_read 之和；已删书数按「本」异步探测。
-    val totalDurationMs = remember(items) { items.sumOf { it.readDuration } }
-    val deletedCount by produceState(initialValue = 0, key1 = merged, key2 = queryTick, key3 = refreshTick) {
-        value = withContext(Dispatchers.IO) {
-            merged.count { book -> !localChapterFileAvailable(book.rep.chapterUrl) }
-        }
+    // SY --> Komiho 1.9.4：总时长取 history 表的 time_read 总和（不受 last_read 归零、
+    // 文件删除、记录清除影响），不再是「当前已显示记录」的和。
+    val totalDurationMs by produceState(initialValue = 0L, key1 = queryTick, key2 = refreshTick) {
+        value = runCatching { withContext(Dispatchers.IO) { historyRepo.getTotalReadDuration() } }.getOrDefault(0L)
     }
     // SY <--
 
@@ -11553,9 +11611,9 @@ private fun HistoryTabLocal(
     }
 
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
-        // SY --> Komiho 轻量阅读统计：顶部统计卡片（总时长 / 书籍数 / 已删保留数）。
+        // SY --> Komiho 1.9.4：顶部统计卡片（总时长 / 书籍数），删除文件与记录不影响总时长。
         item(key = "reading_stats") {
-            ReadingStatsCard(totalDurationMs, merged.size, deletedCount)
+            ReadingStatsCard(totalDurationMs, merged.size)
         }
         // SY <--
         items(merged, key = { it.chapterUrl }) { book ->

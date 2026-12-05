@@ -84,8 +84,8 @@ class LocalCoverFetcher(
 
     private fun cacheFile(): File {
         val dir = File(context.filesDir, DIR).apply { mkdirs() }
-        // v3 前缀：封面选取规则改为 cover 优先（此前是自然序第一），旧缓存内容口径不同，作废重生成。
-        return File(dir, "v3-" + sha256(cacheKey) + ".jpg")
+        // v4 前缀：1.9.4 起条漫封面改为按 2:3 裁首页顶部，旧 v3 缓存是整页降采样的糊图，作废重生成。
+        return File(dir, "v4-" + sha256(cacheKey) + ".jpg")
     }
 
     /** 命中（文件存在且非空）则读取；否则返回 null 让上层解包并回填。 */
@@ -199,9 +199,12 @@ class LocalCoverFetcher(
         }
     }
 
-    /** 采样解码统一走 [decodeCoverBitmap]（AVIF/JXL 交给 ImageDecoder；失败写一条诊断日志）。 */
+    /**
+     * 采样解码统一走 [decodeCoverBitmapCropped]：普通漫画口径不变，条漫按 2:3 取首页顶部，
+     * 避免整页降采样后横向只剩几十像素导致封面发糊。
+     */
     private fun decodeSampled(open: () -> InputStream?, maxPx: Int): Bitmap? =
-        decodeCoverBitmap("local name=${data.file.name}", maxPx, open)
+        decodeCoverBitmapCropped("local name=${data.file.name}", maxPx, open)
 
     /** Komiho: 是否为 MOBI / AZW3 / AZW（Kindle 容器，共用 libmobi 抽图）。 */
     private fun isMobi(name: String?): Boolean =

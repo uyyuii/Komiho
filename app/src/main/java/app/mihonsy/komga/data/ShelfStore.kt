@@ -20,6 +20,15 @@ import uy.kohesive.injekt.api.get
  * - bookKey 沿用 Komiho 既有的事实键 chapters.url（本地绝对路径 / webdav: / smb:// / 115://）。
  * - 只存引用元数据，绝不复制、移动任何源文件。
  */
+/** 书架条目可以是书，也可以是文件夹（含多级子目录）。文件夹引用用该前缀区分，不改表结构。 */
+const val SHELF_FOLDER_PREFIX = "dir:"
+
+fun shelfFolderKey(path: String): String = SHELF_FOLDER_PREFIX + path.trimEnd('/')
+
+fun isShelfFolderKey(key: String): Boolean = key.startsWith(SHELF_FOLDER_PREFIX)
+
+fun shelfFolderPath(key: String): String = key.removePrefix(SHELF_FOLDER_PREFIX)
+
 object ShelfStore {
     private val driver: SqlDriver by lazy { Injekt.get<SqlDriver>() }
     private val initMutex = Mutex()

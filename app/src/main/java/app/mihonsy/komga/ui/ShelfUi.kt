@@ -1,6 +1,7 @@
 package app.mihonsy.komga.ui
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,12 +25,14 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -42,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -61,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,6 +76,9 @@ import app.mihonsy.komga.data.ShelfPreferences
 import app.mihonsy.komga.data.ShelfSort
 import app.mihonsy.komga.data.ShelfStore
 import app.mihonsy.komga.data.ShelfViewMode
+import app.mihonsy.komga.data.isShelfFolderKey
+import app.mihonsy.komga.data.shelfFolderKey
+import app.mihonsy.komga.data.shelfFolderPath
 import app.mihonsy.komga.data.smb.SmbConnection
 import app.mihonsy.komga.data.smb.SmbConnectionStore
 import app.mihonsy.komga.data.webdav.WebDavConnection
@@ -189,9 +197,12 @@ private fun ShelfConnectionSnapshot(): Triple<List<WebDavConnection>, List<SmbCo
 @Composable
 internal fun AllBooksTab(
     refreshTick: Int,
+    searchOpen: Boolean,
+    onCloseSearch: () -> Unit,
     onOpenFileTab: () -> Unit,
     onOpenReader: (String, Long?, Long?, Int) -> Unit,
     onOpenLocation: (String) -> Unit,
+    onOpenFolder: (String) -> Unit,
 ) {
     val context = LocalContext.current
     var queryTick by remember { mutableIntStateOf(0) }
@@ -213,9 +224,38 @@ internal fun AllBooksTab(
     var sortMenu by remember { mutableStateOf(false) }
     var viewMenu by remember { mutableStateOf(false) }
     var shelfPicker by remember { mutableStateOf(false) }
+    var gridSettings by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
+    // 1.9.4：网格横/纵数量。纵向行数通过卡片高度控制，让一屏大约落下 N 行。
+    val columns by remember { ShelfPreferences.gridColumns }.changes().collectAsState(ShelfPreferences.gridColumns.get())
+    val rows by remember { ShelfPreferences.gridRows }.changes().collectAsState(ShelfPreferences.gridRows.get())
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val gridCoverHeight = if (rows > 0) {
+        ((screenHeight - 250.dp) / rows).coerceIn(64.dp, 300.dp)
+    } else {
+        150.dp
+    }
+
+    // 1.9.4：书架里登记的文件夹引用（含多级目录），与书一起陈列。
+    val folderPaths by produceState(emptyList<String>(), refreshTick, queryTick) {
+        value = withContext(Dispatchers.IO) {
+            ShelfStore.allShelves()
+                .flatMap { ShelfStore.memberKeys(it.id) }
+                .filter(::isShelfFolderKey)
+                .map(::shelfFolderPath)
+                .distinct()
+        }
+    }
+    val visibleFolders = remember(folderPaths, query) {
+        val q = query.trim()
+        folderPaths.filter { q.isBlank() || it.contains(q, true) }
+    }
+
     val conns = ShelfConnectionSnapshot()
+
+    // 长按多选时返回键先退出多选，不让它落到底层 Activity 直接退出 app。
+    BackHandler(enabled = selection.isNotEmpty()) { selection = emptySet() }
 
     val visible = remember(books, hidden, finished, filter, sort, sourceFilter, query) {
         var list = books.filterNot { it.chapterUrl in hidden }
@@ -259,38 +299,69 @@ internal fun AllBooksTab(
 
     Column(Modifier.fillMaxSize()) {
         if (selection.isNotEmpty()) {
-            Row(
+            // 1.9.4：两行布局——状态/取消独占一行，操作按钮单独一行可横向滑，不再挤成一团。
+            Column(
                 Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
-                Text("已选 ${selection.size}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { selection = visible.map { it.chapterUrl }.toSet() }) { Text("全选") }
-                TextButton(onClick = {
-                    selection.forEach { ShelfPreferences.setFinished(it, true) }
-                    selection = emptySet(); refresh()
-                }) { Text("标记已读") }
-                TextButton(onClick = {
-                    groupText = ""
-                    groupDialog = true
-                }) { Text("分组") }
-                TextButton(onClick = {
-                    ShelfPreferences.hide(selection)
-                    android.widget.Toast.makeText(context, "已移出书架（阅读历史保留）", android.widget.Toast.LENGTH_SHORT).show()
-                    selection = emptySet(); refresh()
-                }) { Text("移出书架") }
-                TextButton(onClick = { shelfPicker = true }) { Text("加入书架") }
-                TextButton(onClick = { selection = emptySet() }) { Text("取消") }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "已选 ${selection.size} 项",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { selection = emptySet() }) { Text("取消") }
+                }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScrollPadded(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    TextButton(onClick = {
+                        selection = visible.map { it.chapterUrl }.toSet() + visibleFolders.map(::shelfFolderKey)
+                    }) { Text("全选") }
+                    TextButton(onClick = {
+                        selection.filterNot(::isShelfFolderKey).forEach { ShelfPreferences.setFinished(it, true) }
+                        selection = emptySet(); refresh()
+                    }) { Text("标记已读") }
+                    TextButton(onClick = {
+                        groupText = ""
+                        groupDialog = true
+                    }) { Text("分组") }
+                    TextButton(onClick = { shelfPicker = true }) { Text("加入书架") }
+                    TextButton(onClick = {
+                        val folderKeys = selection.filter(::isShelfFolderKey)
+                        val bookKeys = selection - folderKeys.toSet()
+                        ShelfPreferences.hide(bookKeys)
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                folderKeys.forEach { key ->
+                                    ShelfStore.shelvesOf(key).forEach { ShelfStore.removeMember(it, key) }
+                                }
+                            }
+                            refresh()
+                        }
+                        android.widget.Toast.makeText(context, "已移出书架（原文件保留）", android.widget.Toast.LENGTH_SHORT).show()
+                        selection = emptySet()
+                    }) { Text("移出书架") }
+                }
             }
         }
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            singleLine = true,
-            placeholder = { Text("搜索书名 / 路径 / 作者") },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        )
+        if (searchOpen) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    placeholder = { Text("搜索书名 / 路径") },
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onCloseSearch) { Icon(Icons.Filled.Close, contentDescription = "关闭搜索") }
+            }
+        }
 
         Row(
             Modifier.fillMaxWidth().horizontalScrollPadded(),
@@ -378,6 +449,10 @@ internal fun AllBooksTab(
                         },
                     )
                     DropdownMenuItem(
+                        text = { Text("网格行列设置") },
+                        onClick = { gridSettings = true; viewMenu = false },
+                    )
+                    DropdownMenuItem(
                         text = { Text("打开原文件目录") },
                         onClick = { viewMenu = false; onOpenFileTab() },
                     )
@@ -394,6 +469,31 @@ internal fun AllBooksTab(
             }
         } else if (viewMode == ShelfViewMode.LIST) {
             LazyColumn(Modifier.fillMaxSize()) {
+                if (visibleFolders.isNotEmpty()) {
+                    item(key = "shelf_folders_header") {
+                        Text(
+                            "文件夹（${visibleFolders.size}）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        )
+                    }
+                    items(visibleFolders, key = { "dir:$it" }) { path ->
+                        ShelfFolderRow(
+                            path = path,
+                            selected = shelfFolderKey(path) in selection,
+                            onClick = {
+                                if (selection.isNotEmpty()) {
+                                    val key = shelfFolderKey(path)
+                                    selection = if (key in selection) selection - key else selection + key
+                                } else {
+                                    onOpenFolder(path)
+                                }
+                            },
+                            onLongClick = { selection = selection + shelfFolderKey(path) },
+                        )
+                    }
+                }
                 var lastFolder = ""
                 visible.forEach { book ->
                     if (filter == ShelfFilter.FOLDER && book.folder != lastFolder) {
@@ -435,13 +535,30 @@ internal fun AllBooksTab(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
+                columns = GridCells.Fixed(columns.coerceIn(1, 8)),
                 modifier = Modifier.fillMaxSize(),
             ) {
+                items(visibleFolders, key = { "dir:$it" }) { path ->
+                    ShelfFolderCard(
+                        path = path,
+                        coverHeight = gridCoverHeight,
+                        selected = shelfFolderKey(path) in selection,
+                        onClick = {
+                            if (selection.isNotEmpty()) {
+                                val key = shelfFolderKey(path)
+                                selection = if (key in selection) selection - key else selection + key
+                            } else {
+                                onOpenFolder(path)
+                            }
+                        },
+                        onLongClick = { selection = selection + shelfFolderKey(path) },
+                    )
+                }
                 items(visible, key = { it.chapterUrl }) { book ->
                     ShelfGridCard(
                         book = book,
                         conns = conns,
+                        coverHeight = gridCoverHeight,
                         selected = book.chapterUrl in selection,
                         onClick = {
                             if (selection.isNotEmpty()) {
@@ -499,6 +616,20 @@ internal fun AllBooksTab(
             },
         )
     }
+
+    if (gridSettings) {
+        GridSettingsDialog(columns, rows, onDismiss = { gridSettings = false })
+    }
+}
+
+/** 供文件浏览页把文件夹路径直接加入书架；同样只写引用。 */
+@Composable
+internal fun ShelfPickFolderDialog(
+    path: String,
+    onDismiss: () -> Unit,
+    onDone: () -> Unit,
+) {
+    ShelfPickDialog(bookKeys = listOf(shelfFolderKey(path)), onDismiss = onDismiss, onDone = onDone)
 }
 
 /** 把多选的书加入某个自定义书架（只写引用，不动源文件）。 */
@@ -560,6 +691,99 @@ private fun ShelfPickDialog(
             }) { Text("确定") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/** 1.9.4：文件夹条目（可含二级以下目录），只引用路径，不复制任何内容。 */
+@Composable
+private fun ShelfFolderRow(
+    path: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier.size(52.dp, 70.dp),
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Folder, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(path.trimEnd('/').substringAfterLast('/'), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(path, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+internal fun ShelfFolderCard(
+    path: String,
+    coverHeight: androidx.compose.ui.unit.Dp,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth()
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(6.dp),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier.fillMaxWidth().height(coverHeight),
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Folder, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(path.trimEnd('/').substringAfterLast('/'), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("文件夹", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun GridSettingsDialog(
+    columns: Int,
+    rows: Int,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("网格行列设置") },
+        text = {
+            Column {
+                Text("横向列数：${columns.coerceIn(1, 8)}", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = columns.coerceIn(1, 8).toFloat(),
+                    onValueChange = { ShelfPreferences.gridColumns.set(it.toInt().coerceIn(1, 8)) },
+                    valueRange = 1f..8f,
+                    steps = 6,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text("一屏行数：${if (rows <= 0) "自动" else rows.toString()}", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = rows.coerceIn(0, 8).toFloat(),
+                    onValueChange = { ShelfPreferences.gridRows.set(it.toInt().coerceIn(0, 8)) },
+                    valueRange = 0f..8f,
+                    steps = 7,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
     )
 }
 
@@ -648,6 +872,7 @@ private fun ShelfRow(
 private fun ShelfGridCard(
     book: ShelfBook,
     conns: Triple<List<WebDavConnection>, List<SmbConnection>, List<Cloud115Connection>>,
+    coverHeight: androidx.compose.ui.unit.Dp,
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -659,7 +884,7 @@ private fun ShelfGridCard(
             .padding(6.dp),
     ) {
         // 悠长漫影式封面墙：固定 2:3 封面 + 底部进度胶囊 + 左上角来源角标。
-        Box(Modifier.fillMaxWidth().height(150.dp)) {
+        Box(Modifier.fillMaxWidth().height(coverHeight)) {
             ShelfCover(book.coverModel, Modifier.fillMaxSize())
             Surface(
                 color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f),
@@ -712,6 +937,7 @@ internal fun ShelfCover(model: Any?, modifier: Modifier) {
             SubcomposeAsyncImage(
                 model = ImageRequest.Builder(LocalContext.current).data(model).build(),
                 contentDescription = null,
+                // 1.9.4：条漫裁切在封面取图器里按 2:3 完成，这里保持居中裁切即可。
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("…", style = MaterialTheme.typography.labelSmall) } },

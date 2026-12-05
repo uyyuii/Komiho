@@ -6,7 +6,7 @@ import app.mihonsy.komga.data.remote.CacheLimits
 import app.mihonsy.komga.data.remote.CachingArchiveHandle
 import app.mihonsy.komga.data.remote.RemotePageCache
 import app.mihonsy.komga.data.webdav.WebDavCoverCache
-import eu.kanade.tachiyomi.data.coil.decodeCoverBitmap
+import eu.kanade.tachiyomi.data.coil.decodeCoverBitmapCropped
 import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -66,7 +66,7 @@ object Cloud115CoverCache {
     private fun coverFile(context: Context, chapterUrl: String): File? {
         if (!isCloud115Chapter(chapterUrl)) return null
         val dir = File(context.filesDir, DIR).apply { mkdirs() }
-        return File(dir, "v1-" + sha256(chapterUrl) + ".jpg")
+        return File(dir, "v2-" + sha256(chapterUrl) + ".jpg")
     }
 
     /** 只读缓存、不触发生成（历史/书签/聚合卡用）。 */
@@ -172,7 +172,7 @@ object Cloud115CoverCache {
                 val raw = runCatching {
                     h.getInputStream(firstName)?.use { it.readBytes() }
                 }.getOrNull() ?: return
-                val bmp = decodeCoverBitmap("cloud115 cover", MAX_PX) { ByteArrayInputStream(raw) } ?: return
+                val bmp = decodeCoverBitmapCropped("cloud115 cover", MAX_PX) { ByteArrayInputStream(raw) } ?: return
                 writeCover(bmp, target)
             }
         }

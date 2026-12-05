@@ -1,6 +1,9 @@
 package eu.kanade.tachiyomi.data.coil
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
 import eu.kanade.tachiyomi.diagnostic.DiagLog
 import tachiyomi.core.common.util.system.ImageUtil
 import java.io.BufferedInputStream
@@ -79,6 +82,53 @@ internal fun decodeCoverBitmapBytes(
     }
     return null
 }
+
+/**
+ * Komiho 1.9.4：条漫封面。
+ *
+ * 条漫首页动辄 10000px 高，按「整页降采样到 450px」生成的封面横向只剩几十像素，
+ * 放到 2:3 卡面上就是一团糊。这里改为：先嗅探原始尺寸，只有高宽比 >= 2.5（与阅读器
+ * 自动识别条漫的阈值一致）才按封面宽高比从**顶部**裁一块原生像素，再按目标宽度采样；
+ * 普通漫画完全走原来的 [decodeCoverBitmapBytes] 路径，不受影响。
+ */
+internal fun decodeCoverBitmapCropped(
+    label: String,
+    maxPx: Int,
+    open: () -> InputStream?,
+): Bitmap? {
+    val bytes = open()?.use { it.readBytes() } ?: return null
+    if (bytes.isEmpty()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds) }
+    val width = bounds.outWidth
+    val height = bounds.outHeight
+    if (width <= 0 || height <= 0 || height.toFloat() / width < LONG_STRIP_MIN_ASPECT) {
+        return decodeCoverBitmapBytes(label, maxPx, bytes)
+    }
+    val cropHeight = (width * COVER_ASPECT).toInt().coerceAtMost(height)
+    val sample = maxOf(1, (width.toFloat() / maxPx).toInt())
+    val cropped = runCatching {
+        val decoder = BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+            ?: return@runCatching null
+        try {
+            decoder.decodeRegion(
+                Rect(0, 0, width, cropHeight),
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            )
+        } finally {
+            decoder.recycle()
+        }
+    }.getOrNull()
+    if (cropped != null) return cropped
+
+    // AVIF/JXL 等 BitmapRegionDecoder 不认的格式：退回旧解码，再取顶部 2:3 区域。
+    val full = decodeCoverBitmapBytes(label, maxPx, bytes) ?: return null
+    val top = (full.width * COVER_ASPECT).toInt().coerceAtMost(full.height)
+    return if (top >= full.height) full else Bitmap.createBitmap(full, 0, 0, full.width, top)
+}
+
+private const val LONG_STRIP_MIN_ASPECT = 2.5f
+private const val COVER_ASPECT = 1.5f
 
 /** 失败诊断只需判断「是不是空流」，读这么多足够，避免为一条日志把远程整张图拉下来。 */
 private const val HEAD_BYTES = 64 * 1024

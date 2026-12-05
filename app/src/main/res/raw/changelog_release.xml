@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.4" changeDate="December 5,2026">
+        <changelogtext>[b]Komiho 1.9.4[/b]</changelogtext>
+        <changelogtext>[b]移除[/b] 书架顶部的小字提示与无用加号</changelogtext>
+        <changelogtext>[b]优化[/b] 搜索改为顶栏放大镜图标；网格行列数可自定义</changelogtext>
+        <changelogtext>[b]修复[/b] 条漫封面按 2:3 裁取首页顶部，不再发糊</changelogtext>
+        <changelogtext>[b]优化[/b] 长按多选排版；返回键先退出多选而非退出 app</changelogtext>
+        <changelogtext>[b]新增[/b] 文件浏览长按文件夹加入书架；书架支持文件夹（含多级子目录）</changelogtext>
+        <changelogtext>[b]修复[/b] 删除文件/记录后历史总时长保留，移除多余的「已删保留」统计</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.3" changeDate="December 5,2026">
         <changelogtext>[b]Komiho 1.9.3[/b]</changelogtext>
         <changelogtext>[b]重做[/b] 底部固定「书架 / 续读 / 历史 / 文件」四个入口，书架里不再重复「继续」</changelogtext>

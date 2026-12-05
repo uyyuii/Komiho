@@ -3,6 +3,8 @@ package app.mihonsy.komga.ui
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -478,8 +480,9 @@ internal fun NewShelfTab(
     }
 }
 
+@Composable
 private fun Modifier.horizontalScrollPadded(): Modifier =
-    this.then(androidx.compose.foundation.horizontalScroll(androidx.compose.foundation.rememberScrollState()))
+    this.horizontalScroll(rememberScrollState())
 
 @Composable
 private fun ShelfRow(

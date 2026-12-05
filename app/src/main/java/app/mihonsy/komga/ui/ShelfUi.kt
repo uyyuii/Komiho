@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -718,11 +719,12 @@ private fun rememberShelfFolderCovers(path: String, tick: Int): List<LocalCoverD
             dir.listFiles().orEmpty().asSequence()
                 .filterNot { it.name.orEmpty().startsWith(".") }
                 .filter {
+                    val name = it.name.orEmpty()
+                    val ext = name.substringAfterLast('.', "").lowercase()
                     it.isDirectory || Archive.isSupported(it) ||
-                        it.extension.equals("epub", true) ||
-                        it.extension.equals("pdf", true) ||
-                        it.extension?.lowercase()?.let { ext -> ext in tachiyomi.source.local.io.Format.MOBI_EXTENSIONS } == true ||
-                        it.name?.let { n -> ImageUtil.isImage(n) } == true
+                        ext == "epub" || ext == "pdf" ||
+                        ext in tachiyomi.source.local.io.Format.MOBI_EXTENSIONS ||
+                        ImageUtil.isImage(name)
                 }
                 .sortedWith { a, b -> a.name.orEmpty().compareToCaseInsensitiveNaturalOrder(b.name.orEmpty()) }
                 .take(4)

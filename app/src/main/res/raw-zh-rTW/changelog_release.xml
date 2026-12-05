@@ -5,6 +5,14 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.5" changeDate="December 5,2026">
+        <changelogtext>[b]Komiho 1.9.5[/b]</changelogtext>
+        <changelogtext>[b]修復[/b] 網格欄數 4 選不中；改為 1–8 分檔按鈕</changelogtext>
+        <changelogtext>[b]修復[/b] 行列數變化時封面被拉伸，現在保持原比例</changelogtext>
+        <changelogtext>[b]修復[/b] 從書架進入的資料夾返回時誤退到檔案目錄父級</changelogtext>
+        <changelogtext>[b]新增[/b] 書架資料夾條目顯示子項封面拼圖</changelogtext>
+        <changelogtext>[b]調整[/b] 「全部」與「我的書架」合併為一個書架</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.4" changeDate="December 5,2026">
         <changelogtext>[b]Komiho 1.9.4[/b]</changelogtext>
         <changelogtext>[b]移除[/b] 書架頂部的小字提示與多餘加號</changelogtext>

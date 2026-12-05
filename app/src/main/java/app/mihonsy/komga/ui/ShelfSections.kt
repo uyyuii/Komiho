@@ -4,6 +4,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,8 +42,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,17 +70,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class ShelfSection { ALL, MINES }
-
 /**
- * 书架总入口。
+ * 书架总入口（1.9.5 起只有一个书架页面）。
  *
- * 信息架构对齐悠长漫影，但去掉在线连载语义：
- * - 「全部」= 所有书，封面墙陈列；
- * - 「我的书架」= 自定义书架，点进去是独立详情页（有自己的返回层）。
- * 「继续」由底部 tab 承担，不再在这里重复一份。
+ * 页面顶部是「我的书架」横向卡片条（点进去是独立详情页，有自己的返回层），
+ * 下方就是全部藏书——「全部」本身就是书架，不再有单独的分区 tab。
  *
- * 所有条目都是指向原文件的引用；添加只会打开原文件浏览器或登记引用，绝不复制文件。
+ * 「继续」由底部 tab 承担，不在这里重复。所有条目都是指向原文件的引用；
+ * 添加只会打开原文件浏览器或登记引用，绝不复制文件。
  */
 @Composable
 internal fun NewShelfTab(
@@ -96,7 +93,6 @@ internal fun NewShelfTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var section by rememberSaveable { mutableStateOf(ShelfSection.ALL) }
     // -1 表示没有打开/没有待解锁的书架。用 Long 而不是 Long? 避免 rememberSaveable 丢类型。
     var openShelfId by rememberSaveable { mutableLongStateOf(-1L) }
     var unlockShelfId by rememberSaveable { mutableLongStateOf(-1L) }
@@ -140,45 +136,32 @@ internal fun NewShelfTab(
     }
 
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = section.ordinal) {
-            Tab(
-                selected = section == ShelfSection.ALL,
-                onClick = { section = ShelfSection.ALL },
-                text = { Text("全部") },
-            )
-            Tab(
-                selected = section == ShelfSection.MINES,
-                onClick = { section = ShelfSection.MINES },
-                text = { Text("我的书架") },
-            )
-        }
-
-        when (section) {
-            ShelfSection.ALL -> AllBooksTab(
-                refreshTick = refreshTick,
-                searchOpen = searchOpen,
-                onCloseSearch = onCloseSearch,
-                onOpenFileTab = onOpenFileTab,
-                onOpenReader = onOpenReader,
-                onOpenLocation = onOpenLocation,
-                onOpenFolder = onOpenFolder,
-            )
-            ShelfSection.MINES -> MyShelvesGrid(
-                shelves = shelves,
-                refreshTick = refreshTick,
-                onOpen = { shelf ->
-                    if (shelf.lockPassword.isNotBlank()) {
-                        pinInput = ""
-                        pinError = false
-                        unlockShelfId = shelf.id
-                    } else {
-                        openShelfId = shelf.id
-                    }
-                },
-                onCreate = { newName = ""; newDescription = ""; createDialog = true },
-                onChanged = { reload() },
-            )
-        }
+        // 1.9.5：「全部」= 书架。自定义书架缩成顶部一条，不再占一个独立分区。
+        MyShelfStrip(
+            shelves = shelves,
+            refreshTick = refreshTick,
+            onOpen = { shelf ->
+                if (shelf.lockPassword.isNotBlank()) {
+                    pinInput = ""
+                    pinError = false
+                    unlockShelfId = shelf.id
+                } else {
+                    openShelfId = shelf.id
+                }
+            },
+            onCreate = { newName = ""; newDescription = ""; createDialog = true },
+            onChanged = { reload() },
+        )
+        AllBooksTab(
+            refreshTick = refreshTick,
+            searchOpen = searchOpen,
+            onCloseSearch = onCloseSearch,
+            onOpenFileTab = onOpenFileTab,
+            onOpenReader = onOpenReader,
+            onOpenLocation = onOpenLocation,
+            onOpenFolder = onOpenFolder,
+            modifier = Modifier.weight(1f),
+        )
     }
 
     if (createDialog) {
@@ -262,9 +245,9 @@ internal fun NewShelfTab(
     }
 }
 
-/** 我的书架：书柜式陈列，点封面格进书架，长按出管理菜单。 */
+/** 我的书架：顶部一条书柜卡片，点进书架详情，长按出管理菜单。 */
 @Composable
-private fun MyShelvesGrid(
+private fun MyShelfStrip(
     shelves: List<ShelfStore.Shelf>,
     refreshTick: Int,
     onOpen: (ShelfStore.Shelf) -> Unit,
@@ -279,32 +262,15 @@ private fun MyShelvesGrid(
     var renameText by remember { mutableStateOf("") }
     var privacyTarget by remember { mutableStateOf<ShelfStore.Shelf?>(null) }
 
-    if (shelves.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("还没有书架", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "把正在看、已看完的书分门别类；不会改动原文件",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(16.dp))
-                Button(onClick = onCreate) { Text("新建书架") }
-            }
-        }
-        return
-    }
-
-    Box(Modifier.fillMaxSize()) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            items(shelves, key = { it.id }) { shelf ->
+    Row(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        shelves.forEach { shelf ->
+            Box(Modifier.width(164.dp)) {
                 ShelfCard(
                     shelf = shelf,
                     books = books,
@@ -312,21 +278,21 @@ private fun MyShelvesGrid(
                     onLongClick = { menuFor = shelf },
                 )
             }
+            Spacer(Modifier.width(10.dp))
         }
         Surface(
             onClick = onCreate,
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.primaryContainer,
-            shadowElevation = 6.dp,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            modifier = Modifier.width(110.dp),
         ) {
-            Row(
-                Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                Modifier.padding(vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("新建书架", style = MaterialTheme.typography.labelLarge)
+                Icon(Icons.Filled.Add, null, Modifier.size(20.dp))
+                Spacer(Modifier.height(4.dp))
+                Text("新建书架", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -596,7 +562,7 @@ private fun ShelfDetailPage(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回我的书架")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回书架")
             }
             Column(Modifier.weight(1f)) {
                 Text(
@@ -728,6 +694,7 @@ private fun ShelfDetailPage(
                             ShelfFolderCard(
                                 path = path,
                                 coverHeight = detailCoverHeight,
+                                tick = refreshTick + localTick + tick,
                                 selected = false,
                                 onClick = { onOpenFolder(path) },
                                 onLongClick = {
@@ -761,7 +728,7 @@ private fun ShelfDetailPage(
                                     },
                                 ),
                             ) {
-                                ShelfCover(book.coverModel, Modifier.fillMaxWidth().height(150.dp))
+                                ShelfCover(book.coverModel, Modifier.fillMaxWidth().height(detailCoverHeight))
                                 Text(
                                     book.rep.chapterName.ifBlank { book.chapterUrl.substringAfterLast('/') },
                                     style = MaterialTheme.typography.bodySmall,

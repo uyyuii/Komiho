@@ -601,6 +601,9 @@ internal enum class MainTab(
     fun labelText(): String = composeStringResource(labelRes)
 }
 
+/** 1.9.5：本地目录浏览的来源。书架进入的文件夹在入口层返回书架；文件浏览 tab 进入的按目录层级返回。 */
+private enum class LocalBrowseOrigin { SHELF, BROWSE }
+
 @Composable
 private fun KomgaMainScreen(
     refreshSignal: MutableStateFlow<Int>,
@@ -734,6 +737,9 @@ private fun KomgaMainScreen(
     // 本地条目 → 本地浏览 navRequest（相对当前根的路径）；WebDAV 条目 → 对应连接浏览
     // 的 navRequest（目录 URL）。
     var localBrowseNavRequest by remember { mutableStateOf<String?>(null) }
+    // 1.9.5：目录浏览来源与书架文件夹的入口相对路径（用于区分返回栈终点）。
+    var localBrowseOrigin by remember { mutableStateOf(LocalBrowseOrigin.BROWSE) }
+    var localBrowseEntryPath by remember { mutableStateOf<String?>(null) }
     // 1.9.4：书架搜索（与 Komga 来源搜索分开）；文件夹加入书架的目标/待选路径。
     var shelfSearchOpen by remember { mutableStateOf(false) }
     var pendingShelfFolder by remember { mutableStateOf<String?>(null) }
@@ -961,6 +967,8 @@ private fun KomgaMainScreen(
             // chapterUrl 已是真实绝对路径；LocalFileBrowser 的 navRequest 按「相对当前根的路径」消费，
             // 这里转成相对段（不在当前根下时退化为原值，落到根目录）。
             localBrowseNavRequest = localSourceFs.relativeFromBase(chapterUrl) ?: chapterUrl
+            localBrowseOrigin = LocalBrowseOrigin.BROWSE
+            localBrowseEntryPath = null
             selectSource(SourceEntry(SOURCE_ID_LOCAL, SourceKind.Local, localName))
         }
         // selectSource 已把 tab 重置为该来源首个可见 tab（文件型即浏览）；同源早退时兜底直切。
@@ -1008,6 +1016,8 @@ private fun KomgaMainScreen(
             val rel = localSourceFs.relativeFromBase(shortcut.target)
                 ?: shortcut.target.trim('/')
             localBrowseNavRequest = "$rel/__dir__"
+            localBrowseOrigin = LocalBrowseOrigin.BROWSE
+            localBrowseEntryPath = null
             selectSource(SourceEntry(SOURCE_ID_LOCAL, SourceKind.Local, localName))
         }
         currentTab = MainTab.Browse.ordinal
@@ -1214,7 +1224,12 @@ private fun KomgaMainScreen(
     LaunchedEffect(currentTab) {
         searchOpen = false
         shelfSearchOpen = false
-        if (currentTab != MainTab.Browse.ordinal) pendingShelfTargetId = null
+        if (currentTab != MainTab.Browse.ordinal) {
+            pendingShelfTargetId = null
+            // 离开文件浏览后清掉「从书架进入」标记，避免下次进文件 tab 误回书架。
+            localBrowseOrigin = LocalBrowseOrigin.BROWSE
+            localBrowseEntryPath = null
+        }
     }
 
     // 统一返回手势处理：KomgaMainActivity 通常是 task 根 Activity，内部 4 个 tab +
@@ -1565,6 +1580,9 @@ private fun KomgaMainScreen(
                         onOpenFolder = { path ->
                             val rel = localSourceFs.relativeFromBase(path) ?: path.trim('/')
                             localBrowseNavRequest = "$rel/__dir__"
+                            // 1.9.5：标记「从书架进入」，入口层的返回要回书架，而不是继续退目录。
+                            localBrowseOrigin = LocalBrowseOrigin.SHELF
+                            localBrowseEntryPath = rel
                             selectSource(SourceEntry(SOURCE_ID_LOCAL, SourceKind.Local, localName))
                             currentTab = MainTab.Browse.ordinal
                         },
@@ -1690,6 +1708,13 @@ private fun KomgaMainScreen(
                             onSelectRoot = { storagePreferences.localBrowseRootPath.set(it) },
                             navRequest = localBrowseNavRequest,
                             onNavConsumed = { localBrowseNavRequest = null },
+                            browseOrigin = localBrowseOrigin,
+                            shelfEntryPath = localBrowseEntryPath,
+                            onReturnToShelf = {
+                                localBrowseOrigin = LocalBrowseOrigin.BROWSE
+                                localBrowseEntryPath = null
+                                currentTab = MainTab.Shelf.ordinal
+                            },
                             onAddFolderToShelf = { path ->
                                 val target = pendingShelfTargetId
                                 if (target != null) {
@@ -6040,6 +6065,9 @@ private fun LocalSourceTab(
     onSelectRoot: (String) -> Unit,
     navRequest: String?,
     onNavConsumed: () -> Unit,
+    browseOrigin: LocalBrowseOrigin,
+    shelfEntryPath: String?,
+    onReturnToShelf: () -> Unit,
     onAddFolderToShelf: (String) -> Unit,
 ) {
     if (localDir == null) {
@@ -6081,6 +6109,9 @@ private fun LocalSourceTab(
         onSelectRoot = onSelectRoot,
         navRequest = navRequest,
         onNavConsumed = onNavConsumed,
+        browseOrigin = browseOrigin,
+        shelfEntryPath = shelfEntryPath,
+        onReturnToShelf = onReturnToShelf,
         onAddFolderToShelf = onAddFolderToShelf,
     )
 }
@@ -6467,6 +6498,9 @@ private fun LocalFileBrowser(
     onSelectRoot: (String) -> Unit,
     navRequest: String?,
     onNavConsumed: () -> Unit,
+    browseOrigin: LocalBrowseOrigin,
+    shelfEntryPath: String?,
+    onReturnToShelf: () -> Unit,
     onAddFolderToShelf: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -6510,6 +6544,9 @@ private fun LocalFileBrowser(
     // 全权限模式下 base 恒为内部存储根，面包屑显示 内部存储/…/目标 的完整路径，
     // 点任意一段即可切换目录；全权限模式下进浏览 tab 默认恢复到上次访问目录（见下方 restoreStackForBase）。
     var stack by remember(base) { mutableStateOf<List<String>>(emptyList()) }
+    // 1.9.5：书架文件夹的入口栈。只在这条路径上「退到入口那一级再返回」回书架；
+    // 从文件浏览 tab 进入时保持 null，返回按普通目录层级走。
+    var shelfEntryStack by remember(base) { mutableStateOf<List<String>?>(null) }
     val current = remember(base, stack) {
         if (stack.isEmpty()) base
         else stack.fold(base) { dir, seg -> dir.findFile(seg) ?: base }
@@ -7067,8 +7104,20 @@ private fun LocalFileBrowser(
     // 封面，避免点目录/滚动突发卡顿；列表模式仅在开启「显示封面」时按需解码（替代 icon）。
 
     // 返回键回上一层；已在根目录时不拦截，交还外层（回 Home）。
+    // 1.9.5：从书架进入的文件夹，退到入口那一级时改回书架，不再继续往文件目录的父级退。
     BackHandler(enabled = stack.isNotEmpty()) {
-        navigateTo(stack.dropLast(1))
+        val entry = shelfEntryStack
+        if (browseOrigin == LocalBrowseOrigin.SHELF && entry != null && stack == entry) {
+            onReturnToShelf()
+        } else {
+            if (browseOrigin == LocalBrowseOrigin.SHELF && entry != null &&
+                stack.size <= entry.size && stack != entry.take(stack.size)
+            ) {
+                // 用户用面包屑跳到了入口之外的分支，后续按普通目录层级返回。
+                shelfEntryStack = null
+            }
+            navigateTo(stack.dropLast(1))
+        }
     }
     // Komiho (2026-11-06): 多选态优先吃返回键（先退出多选，再谈返回上级）。
     // 注册在上一行之后 —— OnBackPressedDispatcher 后注册的先回调。
@@ -7083,7 +7132,14 @@ private fun LocalFileBrowser(
     // 还要多退一次）；dropLast(1) 对所有形态（多级/单段/尾部斜杠）都正确。
     LaunchedEffect(navRequest) {
         if (navRequest != null) {
-            navigateTo(navRequest.trimEnd('/').split('/').filter { it.isNotBlank() }.dropLast(1))
+            val segments = navRequest.trimEnd('/').split('/').filter { it.isNotBlank() }.dropLast(1)
+            // 目录请求带 __dir__ 哨兵，dropLast 后正好落在目标文件夹本身。
+            shelfEntryStack = if (browseOrigin == LocalBrowseOrigin.SHELF) {
+                segments
+            } else {
+                null
+            }
+            navigateTo(segments)
             onNavConsumed()
         }
     }

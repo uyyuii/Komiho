@@ -1,5 +1,13 @@
 # Komiho Changelog
 
+## v1.9.5 (2026-12-05)
+
+- Fixed grid column count 4 being impossible to select; replaced the float slider with discrete 1-8 buttons
+- Fixed covers being squashed when grid rows/columns change; covers now keep their aspect ratio
+- Fixed back navigation for folders opened from the shelf: returning at the entry folder now goes back to the shelf, while folders opened from the file browser still follow directory hierarchy
+- Added cover collages for folder entries on the shelf (up to 4 child covers plus a folder badge), still referencing original files only
+- Merged "All" and "My shelves" into one shelf page: shelf cards strip on top, all books below
+
 ## v1.9.4 (2026-12-05)
 
 - Removed the "Shelf · all references to local files" hint line and its redundant plus button

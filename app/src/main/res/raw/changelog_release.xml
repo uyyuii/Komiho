@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.5" changeDate="December 5,2026">
+        <changelogtext>[b]Komiho 1.9.5[/b]</changelogtext>
+        <changelogtext>[b]修复[/b] 网格列数 4 选不中；改为 1–8 分档按钮</changelogtext>
+        <changelogtext>[b]修复[/b] 行列数变化时封面被拉伸，现在保持原比例</changelogtext>
+        <changelogtext>[b]修复[/b] 从书架进入的文件夹返回时误退到文件目录父级</changelogtext>
+        <changelogtext>[b]新增[/b] 书架文件夹条目显示子项封面拼图</changelogtext>
+        <changelogtext>[b]调整[/b] 「全部」与「我的书架」合并为一个书架</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.4" changeDate="December 5,2026">
         <changelogtext>[b]Komiho 1.9.4[/b]</changelogtext>
         <changelogtext>[b]移除[/b] 书架顶部的小字提示与无用加号</changelogtext>

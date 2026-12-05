@@ -6,6 +6,14 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.5" changeDate="December 5, 2026">
+        <changelogtext>[b]Komiho 1.9.5[/b]</changelogtext>
+        <changelogtext>[b]Fixed[/b] grid column 4 was unreachable; now discrete 1-8 buttons</changelogtext>
+        <changelogtext>[b]Fixed[/b] covers were squashed when grid size changed</changelogtext>
+        <changelogtext>[b]Fixed[/b] back navigation for folders opened from the shelf</changelogtext>
+        <changelogtext>[b]Added[/b] cover collages for folder entries on the shelf</changelogtext>
+        <changelogtext>[b]Changed[/b] All and My shelves merged into one shelf page</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.4" changeDate="December 5, 2026">
         <changelogtext>[b]Komiho 1.9.4[/b]</changelogtext>
         <changelogtext>[b]Removed[/b] the shelf hint line and its redundant plus button</changelogtext>

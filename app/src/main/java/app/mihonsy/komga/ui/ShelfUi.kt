@@ -45,7 +45,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -87,9 +86,12 @@ import app.mihonsy.komga.data.webdav.ChapterPageCountMemo
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
 import eu.kanade.tachiyomi.data.coil.LocalCoverData
+import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
 import app.mihonsy.komga.data.cloud115.Cloud115CoverCache
 import app.mihonsy.komga.data.smb.SmbCoverCache
 import app.mihonsy.komga.data.webdav.WebDavCoverCache
+import tachiyomi.core.common.util.system.ImageUtil
+import tachiyomi.source.local.io.Archive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -203,6 +205,7 @@ internal fun AllBooksTab(
     onOpenReader: (String, Long?, Long?, Int) -> Unit,
     onOpenLocation: (String) -> Unit,
     onOpenFolder: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var queryTick by remember { mutableIntStateOf(0) }
@@ -297,7 +300,7 @@ internal fun AllBooksTab(
     }
     fun refresh() { queryTick++ }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize()) {
         if (selection.isNotEmpty()) {
             // 1.9.4：两行布局——状态/取消独占一行，操作按钮单独一行可横向滑，不再挤成一团。
             Column(
@@ -481,6 +484,7 @@ internal fun AllBooksTab(
                     items(visibleFolders, key = { "dir:$it" }) { path ->
                         ShelfFolderRow(
                             path = path,
+                            tick = refreshTick + queryTick,
                             selected = shelfFolderKey(path) in selection,
                             onClick = {
                                 if (selection.isNotEmpty()) {
@@ -542,6 +546,7 @@ internal fun AllBooksTab(
                     ShelfFolderCard(
                         path = path,
                         coverHeight = gridCoverHeight,
+                        tick = refreshTick + queryTick,
                         selected = shelfFolderKey(path) in selection,
                         onClick = {
                             if (selection.isNotEmpty()) {
@@ -700,14 +705,96 @@ private fun ShelfPickDialog(
     )
 }
 
+/**
+ * 1.9.5：文件夹条目的封面来源。只列一层目录、只取前 4 个可阅读条目，
+ * 每个条目交给已有 LocalCoverFetcher（目录会再取它自己的首页/首图），
+ * 不递归、不合成新图、不复制任何原文件。
+ */
+@Composable
+private fun rememberShelfFolderCovers(path: String, tick: Int): List<LocalCoverData> =
+    produceState(emptyList<LocalCoverData>(), path, tick) {
+        value = withContext(Dispatchers.IO) {
+            val dir = resolveLocalFile(path) ?: return@withContext emptyList()
+            dir.listFiles().orEmpty().asSequence()
+                .filterNot { it.name.orEmpty().startsWith(".") }
+                .filter {
+                    it.isDirectory || Archive.isSupported(it) ||
+                        it.extension.equals("epub", true) ||
+                        it.extension.equals("pdf", true) ||
+                        it.extension?.lowercase()?.let { ext -> ext in tachiyomi.source.local.io.Format.MOBI_EXTENSIONS } == true ||
+                        it.name?.let { n -> ImageUtil.isImage(n) } == true
+                }
+                .sortedWith { a, b -> a.name.orEmpty().compareToCaseInsensitiveNaturalOrder(b.name.orEmpty()) }
+                .take(4)
+                .map { LocalCoverData(it, runCatching { it.lastModified() }.getOrDefault(0L) ?: 0L) }
+                .toList()
+        }
+    }.value
+
+/** 文件夹封面：1 张铺满，2/3/4 张拼格，始终带文件夹角标；空目录回落为文件夹图标。 */
+@Composable
+private fun FolderCoverCollage(
+    covers: List<LocalCoverData>,
+    modifier: Modifier,
+    iconSize: androidx.compose.ui.unit.Dp = 48.dp,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        Box {
+            when (covers.size) {
+                0 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.Folder,
+                        null,
+                        Modifier.size(iconSize),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+                1 -> ShelfCover(covers[0], Modifier.fillMaxSize(), ContentScale.Crop)
+                else -> Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.weight(1f)) {
+                        ShelfCover(covers[0], Modifier.weight(1f).fillMaxHeight(), ContentScale.Crop)
+                        ShelfCover(covers[1], Modifier.weight(1f).fillMaxHeight(), ContentScale.Crop)
+                    }
+                    Row(Modifier.weight(1f)) {
+                        ShelfCover(covers[2], Modifier.weight(1f).fillMaxHeight(), ContentScale.Crop)
+                        if (covers.size > 3) {
+                            ShelfCover(covers[3], Modifier.weight(1f).fillMaxHeight(), ContentScale.Crop)
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
+            ) {
+                Icon(
+                    Icons.Filled.Folder,
+                    null,
+                    Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
+        }
+    }
+}
+
 /** 1.9.4：文件夹条目（可含二级以下目录），只引用路径，不复制任何内容。 */
 @Composable
 private fun ShelfFolderRow(
     path: String,
+    tick: Int,
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val covers = rememberShelfFolderCovers(path, tick)
     Row(
         Modifier.fillMaxWidth()
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
@@ -715,15 +802,7 @@ private fun ShelfFolderRow(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            shape = RoundedCornerShape(6.dp),
-            modifier = Modifier.size(52.dp, 70.dp),
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Folder, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
-            }
-        }
+        FolderCoverCollage(covers, Modifier.size(52.dp, 70.dp), iconSize = 28.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(path.trimEnd('/').substringAfterLast('/'), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -736,28 +815,46 @@ private fun ShelfFolderRow(
 internal fun ShelfFolderCard(
     path: String,
     coverHeight: androidx.compose.ui.unit.Dp,
+    tick: Int,
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val covers = rememberShelfFolderCovers(path, tick)
     Column(
         Modifier.fillMaxWidth()
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(6.dp),
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            shape = RoundedCornerShape(6.dp),
-            modifier = Modifier.fillMaxWidth().height(coverHeight),
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Folder, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
-            }
-        }
+        FolderCoverCollage(covers, Modifier.fillMaxWidth().height(coverHeight))
         Spacer(Modifier.height(6.dp))
         Text(path.trimEnd('/').substringAfterLast('/'), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("文件夹", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("文件夹 · ${covers.size} 项", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun GridNumberPicker(
+    label: String,
+    value: Int,
+    values: IntRange,
+    valueLabel: (Int) -> String = { it.toString() },
+    onPick: (Int) -> Unit,
+) {
+    Column {
+        Text("$label：${valueLabel(value)}", style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            values.forEach { n ->
+                FilterChip(
+                    selected = value == n,
+                    onClick = { onPick(n) },
+                    label = { Text(valueLabel(n)) },
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+            }
+        }
     }
 }
 
@@ -772,20 +869,20 @@ private fun GridSettingsDialog(
         title = { Text("网格行列设置") },
         text = {
             Column {
-                Text("横向列数：${columns.coerceIn(1, 8)}", style = MaterialTheme.typography.bodySmall)
-                Slider(
-                    value = columns.coerceIn(1, 8).toFloat(),
-                    onValueChange = { ShelfPreferences.gridColumns.set(it.toInt().coerceIn(1, 8)) },
-                    valueRange = 1f..8f,
-                    steps = 6,
+                // 1.9.5：改成分档按钮，避免 Slider 浮点吸附 + toInt() 截断导致「4」永远选不中。
+                GridNumberPicker(
+                    label = "横向列数",
+                    value = columns.coerceIn(1, 8),
+                    values = 1..8,
+                    onPick = { ShelfPreferences.gridColumns.set(it) },
                 )
-                Spacer(Modifier.height(8.dp))
-                Text("一屏行数：${if (rows <= 0) "自动" else rows.toString()}", style = MaterialTheme.typography.bodySmall)
-                Slider(
-                    value = rows.coerceIn(0, 8).toFloat(),
-                    onValueChange = { ShelfPreferences.gridRows.set(it.toInt().coerceIn(0, 8)) },
-                    valueRange = 0f..8f,
-                    steps = 7,
+                Spacer(Modifier.height(12.dp))
+                GridNumberPicker(
+                    label = "一屏行数",
+                    value = rows.coerceIn(0, 8),
+                    values = 0..8,
+                    valueLabel = { if (it == 0) "自动" else it.toString() },
+                    onPick = { ShelfPreferences.gridRows.set(it) },
                 )
             }
         },
@@ -937,14 +1034,18 @@ private fun ShelfGridCard(
 }
 
 @Composable
-internal fun ShelfCover(model: Any?, modifier: Modifier) {
+internal fun ShelfCover(
+    model: Any?,
+    modifier: Modifier,
+    contentScale: ContentScale = ContentScale.Fit,
+) {
     Surface(modifier = modifier, shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
         if (model != null) {
             SubcomposeAsyncImage(
                 model = ImageRequest.Builder(LocalContext.current).data(model).build(),
                 contentDescription = null,
-                // 1.9.4：条漫裁切在封面取图器里按 2:3 完成，这里保持居中裁切即可。
-                contentScale = ContentScale.Crop,
+                // 1.9.5：网格行列数变化会改变格子宽高比，Fit 保证封面自身比例不变（只留边，不拉伸/不裁没）。
+                contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
                 loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("…", style = MaterialTheme.typography.labelSmall) } },
                 error = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Icon(Icons.Filled.Image, null) } },

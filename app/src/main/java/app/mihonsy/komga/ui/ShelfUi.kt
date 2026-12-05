@@ -224,11 +224,18 @@ internal fun NewShelfTab(
             ShelfFilter.RECENT_ADDED -> list.filter { it.addedAt > 0 && now - it.addedAt < 7L * 24 * 60 * 60 * 1000 }
             ShelfFilter.FOLDER -> list.sortedBy { it.folder }
         }
-        when (sort) {
-            ShelfSort.LAST_READ -> list.sortedByDescending { it.rep.readAt?.time ?: 0L }
-            ShelfSort.ADDED -> list.sortedByDescending { it.addedAt }
-            ShelfSort.NAME -> list.sortedBy { it.rep.chapterName }
-            ShelfSort.PROGRESS -> list.sortedByDescending { it.progress() }
+        if (filter == ShelfFilter.FOLDER) {
+            list.sortedWith(
+                compareBy<ShelfBook> { it.folder }
+                    .thenByDescending { it.rep.readAt?.time ?: 0L },
+            )
+        } else {
+            when (sort) {
+                ShelfSort.LAST_READ -> list.sortedByDescending { it.rep.readAt?.time ?: 0L }
+                ShelfSort.ADDED -> list.sortedByDescending { it.addedAt }
+                ShelfSort.NAME -> list.sortedBy { it.rep.chapterName }
+                ShelfSort.PROGRESS -> list.sortedByDescending { it.progress() }
+            }
         }
     }
 

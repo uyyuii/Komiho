@@ -84,6 +84,7 @@ import app.mihonsy.komga.data.smb.SmbCoverCache
 import app.mihonsy.komga.data.webdav.WebDavCoverCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tachiyomi.domain.history.model.LocalHistoryItem
 import tachiyomi.domain.history.repository.HistoryRepository

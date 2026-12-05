@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.1" changeDate="December 5,2026">
+        <changelogtext>[b]Komiho 1.9.1[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 统一书架：文件型来源导航改为「书架 / 续读 / 历史 / 文件」，支持搜索、来源筛选、网格/列表与多种排序</changelogtext>
+        <changelogtext>[b]新增[/b] 续读页只显示进行中的书，按今天 / 昨天 / 更早分组，一键从第 N 页继续</changelogtext>
+        <changelogtext>[b]新增[/b] 书架整理：未读完 / 已读完 / 最近新增 / 文件夹集合，长按多选标记已读、分组、移出书架；移出只删引用，不动源文件与历史</changelogtext>
+        <changelogtext>[b]新增[/b] 书架右上角「＋」直达原文件目录，本地 / WebDAV / SMB / 115 均按原路径直读，不复制文件到私有目录</changelogtext>
+        <changelogtext>[b]新增[/b] 书架统计横幅：累计阅读时长、藏书数与源文件失效数</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.0" changeDate="December 2,2026">
         <changelogtext>[b]Komiho 1.9.0[/b]</changelogtext>
         <changelogtext>[b]新增[/b] 115 网盘来源（OpenAPI 直连），支持浏览、搜索、排序，章节与阅读进度纳入同步</changelogtext>

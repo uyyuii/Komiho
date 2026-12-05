@@ -577,13 +577,21 @@ internal enum class MainTab(
     Bookmarks(R.string.tab_bookmarks, Icons.Filled.Bookmark, fileOnly = true),
     // SY <--
     Settings(R.string.tab_settings, Icons.Filled.Settings),
+    // Komiho 1.9.1: 文件型来源的新书架 / 续读。追加在末尾，保持旧 ordinal 持久化值不变。
+    Shelf(R.string.tab_shelf, Icons.Filled.Book, fileOnly = true),
+    Continue(R.string.tab_continue, Icons.Filled.CheckCircle, fileOnly = true),
     ;
 
     fun visibleFor(isFileSource: Boolean): Boolean = when {
-        komgaOnly -> !isFileSource
-        fileOnly -> isFileSource
-        else -> true
+        isFileSource -> this in FILE_SOURCE_TABS
+        else -> !fileOnly
     }
+
+    /** 文件型来源下设置仍是可路由页面，但不占底部导航位。 */
+    fun showInNavigationBar(isFileSource: Boolean): Boolean =
+        !(isFileSource && this == Settings)
+
+    private val FILE_SOURCE_TABS = setOf(Shelf, Continue, Browse, History, Bookmarks, Settings)
 
     @Composable
     fun labelText(): String = composeStringResource(labelRes)
@@ -826,19 +834,21 @@ private fun KomgaMainScreen(
             "cold start: behavior=$startupBehavior fileSource=$currentIsFileSource " +
                 "tabs=${visibleTabs.map { it.name }} src=${currentSourceId}",
         )
+        // Komiho 1.9.1: 文件型来源不再有「最近」仪表盘 tab，最近页由新书架承接。
+        val recentTab = if (currentIsFileSource) MainTab.Shelf else MainTab.Sources
         when (startupBehavior) {
             // 最近页
             StartupPreferences.Behavior.RECENT ->
-                currentTab = MainTab.Sources.ordinal
+                currentTab = recentTab.ordinal
             // 上次来源：跳过「最近」，落到该来源的内容首页（Komga = 主页 / 文件源 = 目录）。
             // 目录路径由 Browse 页自身从 localBrowseLastPath / webdavBrowseLastPaths 恢复。
             StartupPreferences.Behavior.LAST_SOURCE ->
-                currentTab = visibleTabs.firstOrNull { it != MainTab.Sources }?.ordinal
-                    ?: MainTab.Sources.ordinal
-            // 继续阅读：先落「最近」作为安全落点，随后由下方续读 effect（key=Unit + snapshotFlow
+                currentTab = visibleTabs.firstOrNull { it != recentTab && it.showInNavigationBar(currentIsFileSource) }?.ordinal
+                    ?: recentTab.ordinal
+            // 继续阅读：先落最近页作为安全落点，随后由下方续读 effect（key=Unit + snapshotFlow
             // 等本状态置位）打开阅读器。
             StartupPreferences.Behavior.CONTINUE_READING ->
-                currentTab = MainTab.Sources.ordinal
+                currentTab = recentTab.ordinal
         }
     }
     // 恢复/切换后兜底：当前 tab 若不在可见集合内（如来源切换/连接被删），回落到第一个可见 tab。
@@ -890,7 +900,7 @@ private fun KomgaMainScreen(
         currentSourceId = entry.id
         storagePreferences.browseSourceId.set(entry.id)
         // SY: 跳过 Sources 仪表盘——「首个可见 tab」指来源的内容首页（Komga=Home / 文件型=浏览）。
-        currentTab = MainTab.entries.first { it != MainTab.Sources && it.visibleFor(entry.kind.isFileSource) }.ordinal
+        currentTab = (if (entry.kind.isFileSource) MainTab.Shelf else MainTab.Home).ordinal
     }
 
     // SY --> Komiho: 来源仪表盘点卡——无论该来源是否已是当前来源，都切换并落到其内容首页
@@ -900,7 +910,7 @@ private fun KomgaMainScreen(
         activateKomgaConnection(entry)
         currentSourceId = entry.id
         storagePreferences.browseSourceId.set(entry.id)
-        currentTab = MainTab.entries.first { it != MainTab.Sources && it.visibleFor(entry.kind.isFileSource) }.ordinal
+        currentTab = (if (entry.kind.isFileSource) MainTab.Shelf else MainTab.Home).ordinal
     }
     // SY <--
 
@@ -1270,7 +1280,11 @@ private fun KomgaMainScreen(
     // 注：Scaffold 保持原缩进（只是多包一层 Row），让 diff 最小、风险最低。
     Row(modifier = Modifier.fillMaxSize()) {
         if (useNavRail && navBarPosition == "LEFT") {
-            KomgaNavRail(tabs = visibleTabs, selectedOrdinal = currentTab, onTabClick = { onRailTabClick(it) })
+            KomgaNavRail(
+                tabs = visibleTabs.filter { it.showInNavigationBar(currentIsFileSource) },
+                selectedOrdinal = currentTab,
+                onTabClick = { onRailTabClick(it) },
+            )
         }
     Scaffold(
         modifier = Modifier.weight(1f),
@@ -1417,10 +1431,32 @@ private fun KomgaMainScreen(
                     // 历史 tab（本地/WebDAV/SMB 共用存储与展示）：顶栏删除图标 = 清除历史
                     //（按时间范围批量删除，无文字）。历史 tab 为 fileOnly，Komga 来源下不存在。
                     if (currentTabEnum == MainTab.History) {
+                        androidx.compose.material3.IconButton(onClick = { onNavTabClick(MainTab.Bookmarks) }) {
+                            Icon(
+                                imageVector = Icons.Filled.Bookmark,
+                                contentDescription = composeStringResource(R.string.tab_bookmarks),
+                            )
+                        }
                         androidx.compose.material3.IconButton(onClick = { localHistoryClearOpen = true }) {
                             Icon(
                                 imageVector = Icons.Filled.Delete,
                                 contentDescription = composeStringResource(R.string.local_history_clear),
+                            )
+                        }
+                    }
+                    // Komiho 1.9.1: 新书架右上角「＋」= 进入原文件目录浏览（不复制、不导入）；
+                    // 设置不占底部 tab，从这里进入。
+                    if (currentTabEnum == MainTab.Shelf) {
+                        androidx.compose.material3.IconButton(onClick = { onNavTabClick(MainTab.Browse) }) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = composeStringResource(R.string.shelf_add_file),
+                            )
+                        }
+                        androidx.compose.material3.IconButton(onClick = { onNavTabClick(MainTab.Settings) }) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = composeStringResource(R.string.shelf_settings),
                             )
                         }
                     }
@@ -1438,7 +1474,7 @@ private fun KomgaMainScreen(
             if (!showAddSource && !useNavRail) {
                 NavigationBar(height = 60.dp) {
                     // SY --> Komiho P0: 只渲染当前来源下可见的 tab。
-                    visibleTabs.forEach { tab ->
+                    visibleTabs.filter { it.showInNavigationBar(currentIsFileSource) }.forEach { tab ->
                         NavigationBarItem(
                             selected = currentTab == tab.ordinal,
                             onClick = { onNavTabClick(tab) },
@@ -1479,6 +1515,26 @@ private fun KomgaMainScreen(
                     .takeIf { prefs.hasConnection() || !it.komgaOnly }
                     ?: MainTab.Browse
                 when (safeTab) {
+                    // Komiho 1.9.1: 文件型来源的新书架 / 续读。
+                    MainTab.Shelf -> NewShelfTab(
+                        refreshTick = refreshTick,
+                        onOpenFileTab = { currentTab = MainTab.Browse.ordinal },
+                        onOpenReader = { url, mangaId, chapterId, page ->
+                            openReaderAfterNav(
+                                ReaderActivity.newIntent(context, mangaId, chapterId, page),
+                            ) { openLocationInApp(url) }
+                        },
+                        onOpenLocation = { openLocationInApp(it) },
+                    )
+                    MainTab.Continue -> NewContinueTab(
+                        refreshTick = refreshTick,
+                        onOpenReader = { url, mangaId, chapterId, page ->
+                            openReaderAfterNav(
+                                ReaderActivity.newIntent(context, mangaId, chapterId, page),
+                            ) { openLocationInApp(url) }
+                        },
+                        onOpenLocation = { openLocationInApp(it) },
+                    )
                     // SY --> Komiho: 来源仪表盘（方案 B 启动首页）。
                     MainTab.Sources -> SourceDashboardPane(
                         entries = dashboardEntries,
@@ -1759,7 +1815,11 @@ private fun KomgaMainScreen(
         }
     }
         if (useNavRail && navBarPosition == "RIGHT") {
-            KomgaNavRail(tabs = visibleTabs, selectedOrdinal = currentTab, onTabClick = { onRailTabClick(it) })
+            KomgaNavRail(
+                tabs = visibleTabs.filter { it.showInNavigationBar(currentIsFileSource) },
+                selectedOrdinal = currentTab,
+                onTabClick = { onRailTabClick(it) },
+            )
         }
     }
 
@@ -8997,7 +9057,7 @@ private fun webDavEntryComparator(sort: LocalFileSort): Comparator<WebDavEntry> 
  *  找不到连接（已删除 / 旧数据）才回落协议名。连接列表由调用方一次性快照传入——
  *  WebDavConnectionStore.all() 要读偏好 + JSON 解析，逐行调用太重。 */
 @Composable
-private fun chapterSourceLabel(
+internal fun chapterSourceLabel(
     chapterUrl: String,
     webDavConns: List<WebDavConnection>,
     smbConns: List<SmbConnection> = emptyList(),
@@ -10276,13 +10336,13 @@ private fun LocalEmptyHint(icon: ImageVector, text: String) {
 // ---- 性能缓存：避免滚动时反复 SAF/IPC/开档导致卡顿 ----
 private val fileResolveCache = Collections.synchronizedMap(LinkedHashMap<String, UniFile?>(256, 0.75f, true))
 private val pageCountCache = Collections.synchronizedMap(LinkedHashMap<String, Int>(1024, 0.75f, true))
-private data class FileStat(val size: Long, val modified: Long)
+internal data class FileStat(val size: Long, val modified: Long)
 private val fileStatCache = Collections.synchronizedMap(LinkedHashMap<String, FileStat>(1024, 0.75f, true))
 
 /** 从章节 URL 重建真实的 UniFile（带缓存）。新格式为真实绝对路径，直接用
  *  [LocalSourceFileSystem.resolveUnderBase] 映射到当前根；旧版相对路径（不含前导 '/'）
  *  兜底按段下钻，保证升级前已存在的同模式书签/历史仍能打开（跨模式旧条目重开一次即迁移）。 */
-private fun resolveLocalFile(chapterUrl: String): UniFile? {
+internal fun resolveLocalFile(chapterUrl: String): UniFile? {
     fileResolveCache[chapterUrl]?.let { return it }
     val fs = Injekt.get<LocalSourceFileSystem>()
     val result = fs.resolveUnderBase(chapterUrl) ?: run {
@@ -10314,13 +10374,13 @@ private fun isRemoteChapterUrl(chapterUrl: String): Boolean =
  * [resolveLocalFile] 有进程内缓存，删掉文件后可能仍返回删除前的 UniFile 对象，
  * 所以一定要再查一次 `exists()`，不能只看解析结果是否为 null。
  */
-private fun localChapterFileAvailable(chapterUrl: String): Boolean {
+internal fun localChapterFileAvailable(chapterUrl: String): Boolean {
     if (isRemoteChapterUrl(chapterUrl)) return true
     return resolveLocalFile(chapterUrl)?.exists() == true
 }
 
 /** 文件元信息（大小/修改时间），带缓存，避免重复 SAF IPC。file 未解析时不缓存（避免陈旧 0）。 */
-private fun getFileStat(chapterUrl: String, file: UniFile?): FileStat {
+internal fun getFileStat(chapterUrl: String, file: UniFile?): FileStat {
     if (file == null) return FileStat(0, 0)
     fileStatCache[chapterUrl]?.let { return it }
     val s = FileStat(file.length() ?: 0L, file.lastModified() ?: 0L)
@@ -10362,7 +10422,7 @@ private fun formatDateTime(timeMs: Long): String {
 }
 
 /** SY --> Komiho 轻量阅读统计：把累计阅读毫秒数格式化为「X小时Y分」/「Y分Z秒」。 */
-private fun formatReadDuration(durationMs: Long): String {
+internal fun formatReadDuration(durationMs: Long): String {
     if (durationMs <= 0) return "0分钟"
     val totalSeconds = durationMs / 1000
     val hours = totalSeconds / 3600
@@ -10377,7 +10437,7 @@ private fun formatReadDuration(durationMs: Long): String {
 // SY <--
 
 /** 统计本地章节总页数（目录直接数图片；归档/EPUB 用 ArchiveReader 数图片条目）。结果按 URL 缓存，避免滚动反复开档。file 未解析时不缓存（避免陈旧 0）。 */
-private suspend fun countChapterPages(context: Context, url: String, file: UniFile?): Int {
+internal suspend fun countChapterPages(context: Context, url: String, file: UniFile?): Int {
     if (file == null) return 0
     pageCountCache[url]?.let { return it }
     val n = withContext(Dispatchers.IO) {
@@ -11336,7 +11396,7 @@ private fun DashboardRecentRow(
  *  总时长取当前来源下全部历史记录的 time_read 之和；书籍数按「本」(chapterUrl) 去重；
  *  文件已删除但记录保留的本数由调用方异步算出传入。 */
 @Composable
-private fun ReadingStatsCard(
+internal fun ReadingStatsCard(
     totalDurationMs: Long,
     bookCount: Int,
     deletedCount: Int,

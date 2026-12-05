@@ -1,5 +1,13 @@
 # Komiho Changelog
 
+## v1.9.1 (2026-12-05)
+
+- Added unified Shelf: file-source navigation is now Shelf / Continue / History / Folders. Shelf supports search, source filter, grid/list, sorting by last read / added / name / progress, with source badge, progress and file size on each item
+- Added Continue tab: only in-progress books, grouped by Today / Yesterday / Earlier, with one-tap resume from the last page
+- Added shelf organization: Unfinished / Finished / Recently added / Folder collections, long-press multi-select to mark finished, assign a group or remove from shelf. Removing only drops the reference; source files and reading history are untouched
+- Added a top-right "+" shortcut on Shelf that opens the original file browser (local / WebDAV / SMB / 115). Files are referenced in place and never copied into private app storage
+- Added a shelf statistics banner showing total reading time, book count and missing-source count
+
 ## v1.9.0 (2026-12-02)
 
 - Added 115 cloud drive source (direct OpenAPI): browse, search and sort files; chapters and reading progress are synced

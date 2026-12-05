@@ -5,6 +5,14 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.1" changeDate="December 5,2026">
+        <changelogtext>[b]Komiho 1.9.1[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 統一書架：檔案型來源導覽改為「書架 / 續讀 / 歷史 / 檔案」，支援搜尋、來源篩選、格線/清單與多種排序</changelogtext>
+        <changelogtext>[b]新增[/b] 續讀頁只顯示進行中的書，依今天 / 昨天 / 更早分組，一鍵從第 N 頁繼續</changelogtext>
+        <changelogtext>[b]新增[/b] 書架整理：未讀完 / 已讀完 / 最近新增 / 資料夾集合，長按多選標記已讀、分組、移出書架；移出只刪引用，不動來源檔與歷史</changelogtext>
+        <changelogtext>[b]新增[/b] 書架右上角「＋」直達原檔案目錄，本機 / WebDAV / SMB / 115 皆按原路徑直讀，不複製檔案到私有目錄</changelogtext>
+        <changelogtext>[b]新增[/b] 書架統計橫幅：累計閱讀時長、藏書數與來源檔失效數</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.0" changeDate="December 2, 2026">
         <changelogtext>[b]Komiho 1.9.0[/b]</changelogtext>
         <changelogtext>[b]新增[/b] 115 雲端硬碟來源（OpenAPI 直連），支援瀏覽、搜尋、排序，章節與閱讀進度納入同步</changelogtext>

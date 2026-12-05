@@ -33,6 +33,10 @@
     <string name="tab_lists">列表</string>
     <string name="tab_downloads">下載</string>
     <string name="tab_browse">目錄</string>
+    <string name="tab_shelf">書架</string>
+    <string name="tab_continue">續讀</string>
+    <string name="shelf_add_file">新增原檔目錄</string>
+    <string name="shelf_settings">設定</string>
     <string name="tab_history">歷史</string>
     <string name="tab_bookmarks">書籤</string>
     <string name="tab_settings">設定</string>

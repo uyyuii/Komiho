@@ -35,6 +35,10 @@
     <string name="tab_lists">Lists</string>
     <string name="tab_downloads">Downloads</string>
     <string name="tab_browse">Folders</string>
+    <string name="tab_shelf">Shelf</string>
+    <string name="tab_continue">Continue</string>
+    <string name="shelf_add_file">Add original folder</string>
+    <string name="shelf_settings">Settings</string>
     <string name="tab_history">History</string>
     <string name="tab_bookmarks">Bookmarks</string>
     <string name="tab_settings">Settings</string>

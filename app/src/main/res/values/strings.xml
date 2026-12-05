@@ -36,6 +36,10 @@
     <string name="tab_lists">列表</string>
     <string name="tab_downloads">下载</string>
     <string name="tab_browse">目录</string>
+    <string name="tab_shelf">书架</string>
+    <string name="tab_continue">续读</string>
+    <string name="shelf_add_file">添加原文件目录</string>
+    <string name="shelf_settings">设置</string>
     <string name="tab_history">历史</string>
     <string name="tab_bookmarks">书签</string>
     <string name="tab_settings">设置</string>

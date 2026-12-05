@@ -6,6 +6,14 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.1" changeDate="December 5, 2026">
+        <changelogtext>[b]Komiho 1.9.1[/b]</changelogtext>
+        <changelogtext>[b]Added[/b] Unified Shelf: file-source navigation is now Shelf / Continue / History / Folders, with search, source filter, grid/list and multiple sort modes</changelogtext>
+        <changelogtext>[b]Added[/b] Continue tab showing only in-progress books, grouped by Today / Yesterday / Earlier, with one-tap resume</changelogtext>
+        <changelogtext>[b]Added[/b] Shelf organization: Unfinished / Finished / Recently added / Folder collections and long-press multi-select to mark finished, group or remove. Removing only drops the reference, never the source file or history</changelogtext>
+        <changelogtext>[b]Added[/b] Top-right "+" shortcut on Shelf opening the original file browser; local / WebDAV / SMB / 115 files are read in place and never copied into private app storage</changelogtext>
+        <changelogtext>[b]Added[/b] Shelf stats banner with total reading time, book count and missing-source count</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.0" changeDate="December 2, 2026">
         <changelogtext>[b]Komiho 1.9.0[/b]</changelogtext>
         <changelogtext>[b]Added[/b] 115 cloud drive source (direct OpenAPI) with browse, search and sort; chapters and reading progress are synced</changelogtext>

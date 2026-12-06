@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.7" changeDate="December 6,2026">
+        <changelogtext>[b]Komiho 1.9.7[/b]</changelogtext>
+        <changelogtext>[b]移除[/b] 书架顶部多余的「书架」卡片条</changelogtext>
+        <changelogtext>[b]修复[/b] 文件夹条目显示真实子项数，不再固定 4 项</changelogtext>
+        <changelogtext>[b]修复[/b] 文件库切来源后误跳到书架 tab</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.6" changeDate="December 5,2026">
         <changelogtext>[b]Komiho 1.9.6[/b]</changelogtext>
         <changelogtext>[b]修复[/b] 文件夹加入书架不再弹命名对话框，直接加入默认书架</changelogtext>

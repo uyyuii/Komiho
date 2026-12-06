@@ -6,6 +6,12 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.7" changeDate="December 6, 2026">
+        <changelogtext>[b]Komiho 1.9.7[/b]</changelogtext>
+        <changelogtext>[b]Removed[/b] the redundant shelf card strip on the shelf tab</changelogtext>
+        <changelogtext>[b]Fixed[/b] folder entries showed a fixed 4 items; now the real count</changelogtext>
+        <changelogtext>[b]Fixed[/b] switching source in the file library jumped to the shelf tab</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.6" changeDate="December 5, 2026">
         <changelogtext>[b]Komiho 1.9.6[/b]</changelogtext>
         <changelogtext>[b]Fixed[/b] adding a folder no longer asks for a shelf name; it goes into the default shelf</changelogtext>

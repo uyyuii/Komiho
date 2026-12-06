@@ -664,17 +664,21 @@ private fun ShelfPickDialog(
     }
 }
 
+/** 1.9.7：文件夹封面（最多 4 张）+ 实际可阅读子项总数，一次扫描同时得到。 */
+private data class FolderCoverInfo(val covers: List<LocalCoverData>, val total: Int)
+
 /**
  * 1.9.5：文件夹条目的封面来源。只列一层目录、只取前 4 个可阅读条目，
  * 每个条目交给已有 LocalCoverFetcher（目录会再取它自己的首页/首图），
  * 不递归、不合成新图、不复制任何原文件。
+ * 1.9.7：额外统计这一层的实际子项数，供条目显示真实数量（不再被封面的 4 张上限误导）。
  */
 @Composable
-private fun rememberShelfFolderCovers(path: String, tick: Int): List<LocalCoverData> =
-    produceState(emptyList<LocalCoverData>(), path, tick) {
+private fun rememberShelfFolderInfo(path: String, tick: Int): FolderCoverInfo =
+    produceState(FolderCoverInfo(emptyList(), 0), path, tick) {
         value = withContext(Dispatchers.IO) {
-            val dir = resolveLocalFile(path) ?: return@withContext emptyList()
-            dir.listFiles().orEmpty().asSequence()
+            val dir = resolveLocalFile(path) ?: return@withContext FolderCoverInfo(emptyList(), 0)
+            val children = dir.listFiles().orEmpty().asSequence()
                 .filterNot { it.name.orEmpty().startsWith(".") }
                 .filter {
                     val name = it.name.orEmpty()
@@ -685,9 +689,10 @@ private fun rememberShelfFolderCovers(path: String, tick: Int): List<LocalCoverD
                         ImageUtil.isImage(name)
                 }
                 .sortedWith { a, b -> a.name.orEmpty().compareToCaseInsensitiveNaturalOrder(b.name.orEmpty()) }
-                .take(4)
-                .map { LocalCoverData(it, runCatching { it.lastModified() }.getOrDefault(0L) ?: 0L) }
                 .toList()
+            val covers = children.take(4)
+                .map { LocalCoverData(it, runCatching { it.lastModified() }.getOrDefault(0L) ?: 0L) }
+            FolderCoverInfo(covers, children.size)
         }
     }.value
 
@@ -754,7 +759,7 @@ private fun ShelfFolderRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
-    val covers = rememberShelfFolderCovers(path, tick)
+    val info = rememberShelfFolderInfo(path, tick)
     Row(
         Modifier.fillMaxWidth()
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
@@ -762,11 +767,11 @@ private fun ShelfFolderRow(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FolderCoverCollage(covers, Modifier.size(52.dp, 70.dp), iconSize = 28.dp)
+        FolderCoverCollage(info.covers, Modifier.size(52.dp, 70.dp), iconSize = 28.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(path.trimEnd('/').substringAfterLast('/'), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(path, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${info.total} 项 · $path", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -780,17 +785,17 @@ internal fun ShelfFolderCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
-    val covers = rememberShelfFolderCovers(path, tick)
+    val info = rememberShelfFolderInfo(path, tick)
     Column(
         Modifier.fillMaxWidth()
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(6.dp),
     ) {
-        FolderCoverCollage(covers, Modifier.fillMaxWidth().height(coverHeight))
+        FolderCoverCollage(info.covers, Modifier.fillMaxWidth().height(coverHeight))
         Spacer(Modifier.height(6.dp))
         Text(path.trimEnd('/').substringAfterLast('/'), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("文件夹 · ${covers.size} 项", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("文件夹 · ${info.total} 项", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

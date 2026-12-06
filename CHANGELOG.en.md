@@ -1,5 +1,11 @@
 # Komiho Changelog
 
+## v1.9.7 (2026-12-06)
+
+- Removed the redundant "shelf" card strip on top of the shelf tab; the filter row now sits directly above the shelf
+- Fixed folder entries showing a fixed count of 4; they now show the real number of child items (4 was only the cover limit)
+- Fixed switching source from the file-library tab's top-left picker jumping back to the shelf tab; it now stays in the file library
+
 ## v1.9.6 (2026-12-05)
 
 - Fixed adding a folder from the file browser no longer prompts for a shelf name; it goes straight into the single default shelf

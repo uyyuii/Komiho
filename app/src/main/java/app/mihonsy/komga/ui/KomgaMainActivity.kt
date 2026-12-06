@@ -1347,7 +1347,12 @@ private fun KomgaMainScreen(
                         currentTabEnum == MainTab.Home || currentTabEnum == MainTab.Browse -> SourceSwitchButton(
                             current = currentSourceEntry,
                             entries = sourceEntries,
-                            onSelect = ::selectSource,
+                            // 1.9.7: 文件库 tab 切来源后应保留在文件库，不被带到书架 tab。
+                            onSelect = { picked ->
+                                val fromBrowse = currentTabEnum == MainTab.Browse
+                                selectSource(picked)
+                                if (fromBrowse) currentTab = MainTab.Browse.ordinal
+                            },
                             onAddSource = { showAddSource = true },
                         )
                         else -> Text(MainTab.entries[currentTab].labelText())

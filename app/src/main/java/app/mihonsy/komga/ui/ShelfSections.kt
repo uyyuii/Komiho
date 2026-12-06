@@ -90,163 +90,18 @@ internal fun NewShelfTab(
     onOpenFolder: (String) -> Unit,
     onAddFolder: (Long) -> Unit,
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    // -1 表示没有打开/没有待解锁的书架。用 Long 而不是 Long? 避免 rememberSaveable 丢类型。
-    var openShelfId by rememberSaveable { mutableLongStateOf(-1L) }
-    var unlockShelfId by rememberSaveable { mutableLongStateOf(-1L) }
-    var createDialog by rememberSaveable { mutableStateOf(false) }
-    var newName by rememberSaveable { mutableStateOf("") }
-    var newDescription by rememberSaveable { mutableStateOf("") }
-    var pinInput by rememberSaveable { mutableStateOf("") }
-    var pinError by remember { mutableStateOf(false) }
-    var dbTick by remember { mutableIntStateOf(0) }
-
-    val shelves by produceState(emptyList<ShelfStore.Shelf>(), dbTick, refreshTick) {
-        value = withContext(Dispatchers.IO) {
-            // 1.9.6：始终保证有一个默认书架，顶部横条不再需要「新建书架」入口。
-            ShelfStore.defaultShelfId()
-            ShelfStore.allShelves()
-        }
-    }
-    val activeShelf = shelves.firstOrNull { it.id == openShelfId }
-    val unlockShelf = shelves.firstOrNull { it.id == unlockShelfId }
-
-    fun reload() { dbTick++ }
-
-    // 这一层只管列表页自己的弹窗。详情页有自己的 BackHandler（注册更晚，优先接管）。
-    BackHandler(enabled = createDialog || unlockShelfId >= 0) {
-        when {
-            unlockShelfId >= 0 -> unlockShelfId = -1L
-            createDialog -> createDialog = false
-        }
-    }
-
-    // 详情页：独立返回层。系统返回 / 侧滑返回 / 顶部箭头都走同一个 onBack。
-    if (openShelfId >= 0 && activeShelf != null) {
-        ShelfDetailPage(
-            shelf = activeShelf,
-            refreshTick = refreshTick,
-            tick = dbTick,
-            onChanged = { reload() },
-            onBack = { openShelfId = -1L },
-            onOpenReader = onOpenReader,
-            onOpenLocation = onOpenLocation,
-            onOpenFolder = onOpenFolder,
-            onAddFolder = onAddFolder,
-        )
-        return
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        // 1.9.5：「全部」= 书架。自定义书架缩成顶部一条，不再占一个独立分区。
-        MyShelfStrip(
-            shelves = shelves,
-            refreshTick = refreshTick,
-            onOpen = { shelf ->
-                if (shelf.lockPassword.isNotBlank()) {
-                    pinInput = ""
-                    pinError = false
-                    unlockShelfId = shelf.id
-                } else {
-                    openShelfId = shelf.id
-                }
-            },
-            onCreate = { newName = ""; newDescription = ""; createDialog = true },
-            onChanged = { reload() },
-        )
-        AllBooksTab(
-            refreshTick = refreshTick,
-            searchOpen = searchOpen,
-            onCloseSearch = onCloseSearch,
-            onOpenFileTab = onOpenFileTab,
-            onOpenReader = onOpenReader,
-            onOpenLocation = onOpenLocation,
-            onOpenFolder = onOpenFolder,
-            modifier = Modifier.weight(1f),
-        )
-    }
-
-    if (createDialog) {
-        AlertDialog(
-            onDismissRequest = { createDialog = false },
-            title = { Text("新建书架") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = newName,
-                        onValueChange = { newName = it },
-                        singleLine = true,
-                        label = { Text("书架名称") },
-                        placeholder = { Text("例如：已读完、漫画单行本") },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = newDescription,
-                        onValueChange = { newDescription = it },
-                        singleLine = true,
-                        label = { Text("描述（可选）") },
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val name = newName.trim()
-                    if (name.isBlank()) return@TextButton
-                    scope.launch {
-                        val id = withContext(Dispatchers.IO) { ShelfStore.createShelf(name) }
-                        if (newDescription.isNotBlank()) {
-                            withContext(Dispatchers.IO) { ShelfStore.setDescription(id, newDescription.trim()) }
-                        }
-                        reload()
-                    }
-                    createDialog = false
-                }) { Text("创建") }
-            },
-            dismissButton = { TextButton(onClick = { createDialog = false }) { Text("取消") } },
-        )
-    }
-
-    unlockShelf?.let { shelf ->
-        AlertDialog(
-            onDismissRequest = { unlockShelfId = -1L },
-            title = { Text("书架已锁定") },
-            text = {
-                Column {
-                    if (shelf.lockHint.isNotBlank()) {
-                        Text(
-                            shelf.lockHint,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    OutlinedTextField(
-                        value = pinInput,
-                        onValueChange = { pinInput = it; pinError = false },
-                        singleLine = true,
-                        label = { Text("密码") },
-                        isError = pinError,
-                    )
-                    if (pinError) {
-                        Text("密码错误", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (hashPin(pinInput) == shelf.lockPassword) {
-                        openShelfId = shelf.id
-                        unlockShelfId = -1L
-                    } else {
-                        pinError = true
-                    }
-                }) { Text("解锁") }
-            },
-            dismissButton = { TextButton(onClick = { unlockShelfId = -1L }) { Text("取消") } },
-        )
-    }
+    // 1.9.7：只有一个书架，「全部/未读完/已读完/全部来源」下面就是书架本身。
+    // 去掉顶部多余的「书架」卡片条与独立详情页，直接进入全部藏书。
+    AllBooksTab(
+        refreshTick = refreshTick,
+        searchOpen = searchOpen,
+        onCloseSearch = onCloseSearch,
+        onOpenFileTab = onOpenFileTab,
+        onOpenReader = onOpenReader,
+        onOpenLocation = onOpenLocation,
+        onOpenFolder = onOpenFolder,
+        modifier = Modifier.fillMaxSize(),
+    )
 }
 
 /** 我的书架：顶部一条书柜卡片，点进书架详情，长按出管理菜单。 */

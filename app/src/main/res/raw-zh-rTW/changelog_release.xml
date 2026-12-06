@@ -5,6 +5,12 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.7" changeDate="December 6,2026">
+        <changelogtext>[b]Komiho 1.9.7[/b]</changelogtext>
+        <changelogtext>[b]移除[/b] 書架頂端多餘的「書架」卡片條</changelogtext>
+        <changelogtext>[b]修復[/b] 資料夾條目顯示真實子項數，不再固定 4 項</changelogtext>
+        <changelogtext>[b]修復[/b] 檔案庫切來源後誤跳到書架 tab</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.6" changeDate="December 5,2026">
         <changelogtext>[b]Komiho 1.9.6[/b]</changelogtext>
         <changelogtext>[b]修復[/b] 資料夾加入書架不再彈命名對話框，直接加入預設書架</changelogtext>

@@ -728,9 +728,30 @@ private fun KomgaMainScreen(
     // LaunchedEffect(visibleTabs) 会把旧记忆值纠正到首个可见 tab）。
     // SY --> Komiho: 初始 tab 按有无 Komga 连接落点——无连接不能从 Home 起步（Home 首帧
     // 组合即取 client），落 Browse（本地内置兜底）；LaunchedEffect 修正仍在，双保险。
-    var currentTab by rememberSaveable {
-        mutableIntStateOf(if (prefs.hasConnection()) MainTab.Home.ordinal else MainTab.Browse.ordinal)
+    // 1.9.8: 启动首帧直接落在最终落点,避免先画一帧 Browse/Home 顶栏再被 cold-start effect
+    // 修正到 Shelf/Sources 造成的「一行字闪过」。口径与下方 startupApplied effect 完全一致:
+    // 当前来源是否文件型 + StartupPreferences.behavior()。此处 currentSourceId/currentIsFileSource
+    // 尚未声明,只能读持久化偏好推断来源类型,故复用 currentSourceId 的恢复逻辑(见下方 796-806)。
+    // 用 rememberSaveable 保证只有真正冷启动才计算;配置变更/回前台仍恢复用户所在 tab。
+    fun predictedStartupTab(): Int {
+        val stored = storagePreferences.browseSourceId.get()
+        val sourceId = when {
+            stored == SOURCE_ID_KOMGA_LEGACY ->
+                if (prefs.hasConnection()) SOURCE_ID_KOMGA_PREFIX + prefs.connection().id else SOURCE_ID_LOCAL
+            stored.isNotBlank() -> stored
+            prefs.hasConnection() -> SOURCE_ID_KOMGA_PREFIX + prefs.connection().id
+            else -> SOURCE_ID_LOCAL
+        }
+        val fileSource = !sourceId.startsWith(SOURCE_ID_KOMGA_PREFIX)
+        val recent = if (fileSource) MainTab.Shelf else MainTab.Sources
+        return when (StartupPreferences.behavior()) {
+            StartupPreferences.Behavior.RECENT,
+            StartupPreferences.Behavior.CONTINUE_READING -> recent.ordinal
+            StartupPreferences.Behavior.LAST_SOURCE ->
+                (if (fileSource) MainTab.Continue else MainTab.Home).ordinal
+        }
     }
+    var currentTab by rememberSaveable { mutableIntStateOf(predictedStartupTab()) }
 
     // SY --> Komiho: 历史/书签「打开文件位置」→ 应用内跳转。navRequest 状态在此声明；
     // 跳转函数 openLocationInApp 定义在 selectSource 之后（局部函数不能前向引用）：

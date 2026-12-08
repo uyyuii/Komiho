@@ -5,6 +5,11 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.8" changeDate="December 8,2026">
+        <changelogtext>[b]Komiho 1.9.8[/b]</changelogtext>
+        <changelogtext>[b]修復[/b] 啟動閃過一幀檔案庫頂欄，首幀直接落在書架</changelogtext>
+        <changelogtext>[b]修復[/b] WebDAV 單本書只顯示資料夾名，改為顯示閱讀頁碼</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.7" changeDate="December 6,2026">
         <changelogtext>[b]Komiho 1.9.7[/b]</changelogtext>
         <changelogtext>[b]移除[/b] 書架頂端多餘的「書架」卡片條</changelogtext>

@@ -6,6 +6,11 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.8" changeDate="December 8, 2026">
+        <changelogtext>[b]Komiho 1.9.8[/b]</changelogtext>
+        <changelogtext>[b]Fixed[/b] a one-frame file-library top bar flash on startup</changelogtext>
+        <changelogtext>[b]Fixed[/b] WebDAV single books showing only the folder name instead of read page</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.7" changeDate="December 6, 2026">
         <changelogtext>[b]Komiho 1.9.7[/b]</changelogtext>
         <changelogtext>[b]Removed[/b] the redundant shelf card strip on the shelf tab</changelogtext>

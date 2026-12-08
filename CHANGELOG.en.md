@@ -1,5 +1,10 @@
 # Komiho Changelog
 
+## v1.9.8 (2026-12-08)
+
+- Fixed a one-frame flash of the file-library top bar on cold start; the first frame now lands on the final tab
+- Fixed WebDAV single-file books showing only their parent folder name on the shelf; they now show the current page
+
 ## v1.9.7 (2026-12-06)
 
 - Removed the redundant "shelf" card strip on top of the shelf tab; the filter row now sits directly above the shelf

@@ -96,6 +96,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.history.model.LocalHistoryItem
 import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.source.local.LocalSource
@@ -140,6 +141,11 @@ private fun ShelfBook.progress(): Float =
 internal fun rememberShelfBooks(refreshTick: Int, queryTick: Int): List<ShelfBook> {
     val context = LocalContext.current
     val repo = remember { Injekt.get<HistoryRepository>() }
+    // 1.9.8：远程章节（WebDAV/SMB/115）的总页数兜底。阅读器打开章节时已把页数写进
+    // chapters.total_pages（见 ReaderViewModel.updateChapterProgress），但书架此前只读
+    // 本地文件计数 + 进程内存 Memo，远程书两者皆空 → 退回显示 mangaTitle（文件夹名）。
+    // 这里按 chapterId 直读持久值，进程重启/connId 变化/URL 编码差异都不影响。
+    val chapterRepo = remember { Injekt.get<ChapterRepository>() }
     val raw by remember(refreshTick, queryTick) {
         repo.getHistoryBySourceDetailed(LocalSource.ID)
     }.collectAsState(emptyList())
@@ -156,7 +162,10 @@ internal fun rememberShelfBooks(refreshTick: Int, queryTick: Int): List<ShelfBoo
                 val file = resolveLocalFile(url)
                 val stat = getFileStat(url, file)
                 val pages = file?.let { countChapterPages(context, url, it) }
-                    ?: ChapterPageCountMemo.get(url)
+                    ?.takeIf { it > 0 }
+                    ?: ChapterPageCountMemo.get(url).takeIf { it > 0 }
+                    ?: chapterRepo.getChapterById(rep.chapterId)?.totalPages?.takeIf { it > 0 }
+                    ?: 0
                 val cover = file?.let { LocalCoverData(it, stat.modified) }
                     ?: rep.thumbnailUrl?.takeIf { it.isNotBlank() }
                     ?: WebDavCoverCache.coverCachedOnly(context, url)
@@ -919,7 +928,9 @@ private fun ShelfRow(
                     append(book.rep.mangaTitle)
                     if (book.group.isNotBlank()) append(" · ").append(book.group)
                     if (!book.available) append(" · 源文件失效")
+                    // 1.9.8：总页数未知但有阅读进度时显示已读页码，不再只显示文件夹名。
                     if (book.totalPages > 0) append(" · ${book.rep.lastPageRead + 1}/${book.totalPages} 页")
+                    else if (book.rep.lastPageRead > 0) append(" · 已读第 ${book.rep.lastPageRead + 1} 页")
                     if (book.fileSize > 0) append(" · ${book.fileSize / 1024 / 1024} MB")
                 },
                 style = MaterialTheme.typography.labelSmall,
@@ -988,8 +999,11 @@ private fun ShelfGridCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        // 1.9.8：总页数未知时显示「已读第 N 页」，不再退回 mangaTitle（远程单本书会显示所在文件夹名）。
         Text(
-            if (book.totalPages > 0) "${book.rep.lastPageRead + 1}/${book.totalPages} 页" else book.rep.mangaTitle,
+            if (book.totalPages > 0) "${book.rep.lastPageRead + 1}/${book.totalPages} 页"
+            else if (book.rep.lastPageRead > 0) "已读第 ${book.rep.lastPageRead + 1} 页"
+            else book.rep.mangaTitle,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,

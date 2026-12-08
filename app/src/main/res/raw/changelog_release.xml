@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.8" changeDate="December 8,2026">
+        <changelogtext>[b]Komiho 1.9.8[/b]</changelogtext>
+        <changelogtext>[b]修复[/b] 启动闪过一帧文件库顶栏，首帧直接落在书架</changelogtext>
+        <changelogtext>[b]修复[/b] WebDAV 单本书只显示文件夹名，改为显示阅读页码</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.7" changeDate="December 6,2026">
         <changelogtext>[b]Komiho 1.9.7[/b]</changelogtext>
         <changelogtext>[b]移除[/b] 书架顶部多余的「书架」卡片条</changelogtext>

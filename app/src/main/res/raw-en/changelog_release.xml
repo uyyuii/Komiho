@@ -6,6 +6,11 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.9" changeDate="December 10, 2026">
+        <changelogtext>[b]Komiho 1.9.9[/b]</changelogtext>
+        <changelogtext>[b]Fixed[/b] shelf empty-state text flashing on startup</changelogtext>
+        <changelogtext>[b]New[/b] leaf folders with 2+ read books auto-group into one entry, cover from the latest book</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.8" changeDate="December 8, 2026">
         <changelogtext>[b]Komiho 1.9.8[/b]</changelogtext>
         <changelogtext>[b]Fixed[/b] a one-frame file-library top bar flash on startup</changelogtext>

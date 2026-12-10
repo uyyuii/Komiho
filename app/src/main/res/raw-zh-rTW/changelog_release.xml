@@ -5,6 +5,11 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.9" changeDate="December 10,2026">
+        <changelogtext>[b]Komiho 1.9.9[/b]</changelogtext>
+        <changelogtext>[b]修復[/b] 啟動瞬間書架空態文字一閃而過，資料載入前不再顯示</changelogtext>
+        <changelogtext>[b]新增[/b] 同一目錄讀過 2 本以上的葉子資料夾自動彙整成資料夾條目，封面取最新閱讀那本</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.8" changeDate="December 8,2026">
         <changelogtext>[b]Komiho 1.9.8[/b]</changelogtext>
         <changelogtext>[b]修復[/b] 啟動閃過一幀檔案庫頂欄，首幀直接落在書架</changelogtext>

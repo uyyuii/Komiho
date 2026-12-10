@@ -122,6 +122,55 @@ private fun shelfFolder(url: String): String {
     return body.substringBeforeLast('/', "")
 }
 
+/**
+ * 1.9.9：叶子文件夹聚合条目。一个「下面没有子文件夹」的目录里读过 >=2 本书时，
+ * 在书架上聚合成一条，封面用最新阅读的那本，点击打开该目录（本地/远程都走 openLocationInApp）。
+ */
+private data class ShelfFolderAggregate(
+    val folder: String,
+    val name: String,
+    val cover: Any?,
+    val count: Int,
+    val latest: ShelfBook,
+)
+
+/**
+ * 判断一个本地目录是否直接含有子文件夹（远程 URL 解析不到本地文件 → 返回 null，交给历史推断）。
+ */
+private fun localFolderHasChildDirs(folder: String): Boolean? {
+    if (folder.isBlank()) return false
+    val dir = resolveLocalFile(folder) ?: return null
+    if (!dir.isDirectory) return false
+    return dir.listFiles().orEmpty().any { it.isDirectory && !it.name.orEmpty().startsWith(".") }
+}
+
+/**
+ * 1.9.9：把 [visible] 里属于「叶子文件夹」且成员 >=2 的书聚合成文件夹条目。
+ * [allFolders] 用全部藏书的 folder（不受搜索/筛选影响）推断远程目录是否有更深一层读过书。
+ * 返回的 [ShelfFolderAggregate] 里成员会被调用方从单本列表移除。
+ */
+private fun buildFolderAggregates(
+    visible: List<ShelfBook>,
+    allFolders: Set<String>,
+): List<ShelfFolderAggregate> {
+    val grouped = visible.groupBy { it.folder }
+    return grouped.mapNotNull { (folder, members) ->
+        if (folder.isBlank() || members.size < 2) return@mapNotNull null
+        // 叶子判定：本地目录真实扫描优先；远程用「历史里是否有更深一层的 folder」推断。
+        val hasChildren = localFolderHasChildDirs(folder)
+            ?: allFolders.any { it != folder && it.startsWith(folder.trimEnd('/') + "/") }
+        if (hasChildren) return@mapNotNull null
+        val latest = members.maxByOrNull { it.rep.readAt?.time ?: 0L } ?: return@mapNotNull null
+        ShelfFolderAggregate(
+            folder = folder,
+            name = folder.trimEnd('/').substringAfterLast('/').ifBlank { folder },
+            cover = latest.coverModel,
+            count = members.size,
+            latest = latest,
+        )
+    }
+}
+
 private fun shelfSourceKey(url: String): String = when {
     url.startsWith("webdav:") -> "WebDAV"
     url.startsWith("smb:") -> "SMB"
@@ -304,6 +353,27 @@ internal fun AllBooksTab(
         }
     }
 
+    // 1.9.9：叶子文件夹（无子目录）读过 >=2 本时，在书架聚合成一个文件夹条目，
+    // 封面取最新阅读那本。成员单本从普通列表里剔除，避免同一目录重复出现。
+    // 空态文案要等聚合结果算完再判断，故 aggregates 需在 IO 派生并纳入 dataReady。
+    val allFolders = remember(books) { books.map { it.folder }.filter { it.isNotBlank() }.toSet() }
+    val aggregates by produceState(emptyList<ShelfFolderAggregate>(), visible, allFolders) {
+        value = withContext(Dispatchers.IO) { buildFolderAggregates(visible, allFolders) }
+    }
+    val aggregatedUrls = remember(aggregates) {
+        aggregates.flatMap { a -> visible.filter { it.folder == a.folder }.map { it.chapterUrl } }.toSet()
+    }
+    val plainBooks = remember(visible, aggregatedUrls) {
+        visible.filterNot { it.chapterUrl in aggregatedUrls }
+    }
+    // 首帧 books 为空 → 历史查询尚未返回，不要闪「书架还是空的」。
+    // 用一个短延迟放行：有书时 books 早已非空（不会显示空态），真空时延迟后正常显示空态。
+    var dataReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(350)
+        dataReady = true
+    }
+
     val sourceOptions = remember(books) {
         listOf("全部来源") + books.map { shelfSourceKey(it.chapterUrl) }.distinct().sorted()
     }
@@ -475,7 +545,7 @@ internal fun AllBooksTab(
         // 1.9.3：统计收进书架顶部一行，不再在书墙上方叠两张横幅。
         HorizontalDivider()
 
-        if (visible.isEmpty()) {
+        if (dataReady && visible.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("书架还是空的 · 点右上角 ＋ 打开原文件目录添加书籍", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -507,8 +577,22 @@ internal fun AllBooksTab(
                         )
                     }
                 }
+                // 1.9.9：叶子文件夹自动聚合条目（读过 >=2 本）。
+                if (aggregates.isNotEmpty()) {
+                    item(key = "auto_folders_header") {
+                        Text(
+                            "文件夹（${aggregates.size}）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        )
+                    }
+                    items(aggregates, key = { "agg:${it.folder}" }) { agg ->
+                        ShelfAggregateRow(agg = agg, onClick = { onOpenLocation(agg.latest.chapterUrl) })
+                    }
+                }
                 var lastFolder = ""
-                visible.forEach { book ->
+                plainBooks.forEach { book ->
                     if (filter == ShelfFilter.FOLDER && book.folder != lastFolder) {
                         lastFolder = book.folder
                         item(key = "folder_$lastFolder") {
@@ -568,7 +652,11 @@ internal fun AllBooksTab(
                         onLongClick = { selection = selection + shelfFolderKey(path) },
                     )
                 }
-                items(visible, key = { it.chapterUrl }) { book ->
+                // 1.9.9：叶子文件夹自动聚合，单张封面 = 最新阅读那本。
+                items(aggregates, key = { "agg:${it.folder}" }) { agg ->
+                    ShelfAggregateCard(agg = agg, coverHeight = gridCoverHeight, onClick = { onOpenLocation(agg.latest.chapterUrl) })
+                }
+                items(plainBooks, key = { it.chapterUrl }) { book ->
                     ShelfGridCard(
                         book = book,
                         conns = conns,
@@ -805,6 +893,70 @@ internal fun ShelfFolderCard(
         Spacer(Modifier.height(6.dp))
         Text(path.trimEnd('/').substringAfterLast('/'), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text("文件夹 · ${info.total} 项", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** 1.9.9：聚合文件夹网格卡片。单张封面取自最新阅读那本，左上角文件夹角标 + 本数。 */
+@Composable
+private fun ShelfAggregateCard(
+    agg: ShelfFolderAggregate,
+    coverHeight: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().combinedClickable(onClick = onClick).padding(6.dp),
+    ) {
+        Box(Modifier.fillMaxWidth().height(coverHeight)) {
+            ShelfCover(agg.cover, Modifier.fillMaxSize())
+            Surface(
+                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier.align(Alignment.TopStart).padding(5.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.Folder,
+                        null,
+                        Modifier.size(13.dp).padding(start = 3.dp),
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Text(
+                        "${agg.count} 本",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(agg.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("文件夹 · 最新：${agg.latest.rep.chapterName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** 1.9.9：聚合文件夹列表行。 */
+@Composable
+private fun ShelfAggregateRow(
+    agg: ShelfFolderAggregate,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().combinedClickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ShelfCover(agg.cover, Modifier.size(52.dp, 70.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(agg.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "文件夹 · ${agg.count} 本 · 最新：${agg.latest.rep.chapterName}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

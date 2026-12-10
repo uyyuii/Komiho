@@ -1,5 +1,10 @@
 # Komiho Changelog
 
+## v1.9.9 (2026-12-10)
+
+- Fixed the shelf empty-state text flashing on startup; it no longer shows before data loads
+- Added auto-grouping of leaf folders with 2+ read books into one folder entry, cover from the latest read book
+
 ## v1.9.8 (2026-12-08)
 
 - Fixed a one-frame flash of the file-library top bar on cold start; the first frame now lands on the final tab

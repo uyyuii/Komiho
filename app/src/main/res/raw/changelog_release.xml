@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.11" changeDate="December 11,2026">
+        <changelogtext>[b]Komiho 1.9.11[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 封面加载质量档位（低/中/高），设置→高级中切换；新生成的封面按新档位生效</changelogtext>
+        <changelogtext>[b]新增[/b] 书架长按单本书弹出菜单：重新加载封面（清缓存重生成，不动原文件）或进入多选</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.10" changeDate="December 11,2026">
         <changelogtext>[b]Komiho 1.9.10[/b]</changelogtext>
         <changelogtext>[b]修复[/b] WebDAV 封面不再整本下载导致流量暴涨：只读封面首图，服务器不支持 Range 时放弃封面；读书预加载不受影响</changelogtext>

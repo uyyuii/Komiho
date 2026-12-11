@@ -1,5 +1,7 @@
 package app.mihonsy.komga.data.cloud115
 
+import app.mihonsy.komga.data.CoverQualityPrefs
+
 import android.content.Context
 import android.graphics.Bitmap
 import app.mihonsy.komga.data.remote.CacheLimits
@@ -39,8 +41,9 @@ object Cloud115CoverCache {
     /** 封面缓存目录名（filesDir 下），public 供设置页统计/清除。 */
     const val DIR = "komiho_cloud115_covers"
 
-    private const val MAX_PX = 450
-    private const val JPEG_QUALITY = 80
+    // 1.9.11：封面质量档位动态读取。
+    private val maxPx: Int get() = CoverQualityPrefs.current().maxPx
+    private val jpegQuality: Int get() = CoverQualityPrefs.current().jpegQuality
 
     /** 失败退避：同章节失败后 10 分钟内不再尝试（授权失效时不至于反复打请求）。 */
     private const val FAIL_RETRY_MS = 10 * 60 * 1000L
@@ -62,11 +65,17 @@ object Cloud115CoverCache {
 
     fun isCloud115Chapter(chapterUrl: String): Boolean = chapterUrl.startsWith("115://")
 
+    /** 1.9.11：长按「重新加载封面」——删缓存文件并清失败退避。 */
+    fun invalidateCache(context: Context, chapterUrl: String) {
+        runCatching { coverFile(context, chapterUrl)?.delete() }
+        synchronized(failAt) { failAt.remove(chapterUrl) }
+    }
+
     /** 封面缓存文件（不保证存在）。 */
     private fun coverFile(context: Context, chapterUrl: String): File? {
         if (!isCloud115Chapter(chapterUrl)) return null
         val dir = File(context.filesDir, DIR).apply { mkdirs() }
-        return File(dir, "v2-" + sha256(chapterUrl) + ".jpg")
+        return File(dir, "v2-" + sha256(CoverQualityPrefs.keyPrefix() + chapterUrl) + ".jpg")
     }
 
     /** 只读缓存、不触发生成（历史/书签/聚合卡用）。 */
@@ -172,7 +181,7 @@ object Cloud115CoverCache {
                 val raw = runCatching {
                     h.getInputStream(firstName)?.use { it.readBytes() }
                 }.getOrNull() ?: return
-                val bmp = decodeCoverBitmapCropped("cloud115 cover", MAX_PX) { ByteArrayInputStream(raw) } ?: return
+                val bmp = decodeCoverBitmapCropped("cloud115 cover", maxPx) { ByteArrayInputStream(raw) } ?: return
                 writeCover(bmp, target)
             }
         }
@@ -182,7 +191,7 @@ object Cloud115CoverCache {
         runCatching {
             val tmp = File(target.parentFile, target.nameWithoutExtension + ".tmp")
             ByteArrayOutputStream().use { out ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
                 tmp.writeBytes(out.toByteArray())
             }
             if (!tmp.renameTo(target)) {

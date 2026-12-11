@@ -1,5 +1,7 @@
 package app.mihonsy.komga.data.smb
 
+import app.mihonsy.komga.data.CoverQualityPrefs
+
 import android.content.Context
 import android.graphics.Bitmap
 import app.mihonsy.komga.data.remote.CacheLimits
@@ -35,8 +37,9 @@ object SmbCoverCache {
 
     /** 封面缓存目录名（filesDir 下）。public 供设置页统计/清除，避免目录名漂移。 */
     const val DIR = "komiho_smb_covers"
-    private const val MAX_PX = 450
-    private const val JPEG_QUALITY = 80
+    // 1.9.11：封面质量档位动态读取。
+    private val maxPx: Int get() = CoverQualityPrefs.current().maxPx
+    private val jpegQuality: Int get() = CoverQualityPrefs.current().jpegQuality
 
     /** 正在生成的章节 URL（同窗口去重：连开同一章/快速翻卷只触发一次）。 */
     private val inFlight = mutableSetOf<String>()
@@ -44,11 +47,16 @@ object SmbCoverCache {
     /** 是否 SMB 章节（`smb://<connId>/<relPath>`）。 */
     fun isSmbChapter(chapterUrl: String): Boolean = chapterUrl.startsWith(SmbConnectionStore.CONN_URL_PREFIX)
 
+    /** 1.9.11：长按「重新加载封面」——删缓存文件（SMB 无失败退避）。 */
+    fun invalidateCache(context: Context, chapterUrl: String) {
+        runCatching { coverFile(context, chapterUrl).delete() }
+    }
+
     /** 封面缓存文件（不管存在与否）。 */
     private fun coverFile(context: Context, chapterUrl: String): File {
         val dir = File(context.filesDir, DIR).apply { mkdirs() }
         // v2 前缀：封面选取规则改为 cover 优先（此前是自然序第一），旧缓存口径不同，作废重生成。
-        return File(dir, "v3-" + sha256(chapterUrl) + ".jpg")
+        return File(dir, "v3-" + sha256(CoverQualityPrefs.keyPrefix() + chapterUrl) + ".jpg")
     }
 
     /** 已生成的封面文件（历史/书签行用；null = 显示占位图标，不发请求）。 */
@@ -134,7 +142,7 @@ object SmbCoverCache {
             val raw = runCatching {
                 h.getInputStream(firstName)?.use { it.readBytes() }
             }.getOrNull() ?: return
-            val bmp = decodeSampled({ ByteArrayInputStream(raw) }, MAX_PX) ?: return
+            val bmp = decodeSampled({ ByteArrayInputStream(raw) }, maxPx) ?: return
             writeCover(bmp, target)
         }
     }
@@ -161,7 +169,7 @@ object SmbCoverCache {
                 }
             }.getOrNull() ?: return
         }
-        val bmp = PdfRenderFallback.renderPageBitmap(tmp.absolutePath, 0, MAX_PX) ?: return
+        val bmp = PdfRenderFallback.renderPageBitmap(tmp.absolutePath, 0, maxPx) ?: return
         writeCover(bmp, target)
     }
 
@@ -191,7 +199,7 @@ object SmbCoverCache {
             MobiExtractor.extractImages(tmp, File(dir, "pages_" + sha256("${conn.id};$relPath")))
         }.getOrNull() ?: return
         val img = book.coverFile ?: book.imageFiles.firstOrNull() ?: return
-        val bmp = decodeSampled({ ByteArrayInputStream(img.readBytes()) }, MAX_PX) ?: return
+        val bmp = decodeSampled({ ByteArrayInputStream(img.readBytes()) }, maxPx) ?: return
         writeCover(bmp, target)
     }
 
@@ -215,7 +223,7 @@ object SmbCoverCache {
             f.getInputStream().buffered().use { it.readBytes() }
         }
         check(raw.isNotEmpty()) { "封面图片为空：$firstPath" }
-        val bmp = decodeSampled({ ByteArrayInputStream(raw) }, MAX_PX) ?: return
+        val bmp = decodeSampled({ ByteArrayInputStream(raw) }, maxPx) ?: return
         writeCover(bmp, target)
     }
 
@@ -224,7 +232,7 @@ object SmbCoverCache {
         runCatching {
             val tmp = File(target.parentFile, target.nameWithoutExtension + ".tmp")
             ByteArrayOutputStream().use { out ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
                 tmp.writeBytes(out.toByteArray())
             }
             if (tmp.renameTo(target)) {

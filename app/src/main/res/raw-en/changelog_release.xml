@@ -6,6 +6,11 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.11" changeDate="December 11, 2026">
+        <changelogtext>[b]Komiho 1.9.11[/b]</changelogtext>
+        <changelogtext>[b]New[/b] cover loading quality levels (low/medium/high), switchable in Settings > Advanced; new covers apply the chosen level</changelogtext>
+        <changelogtext>[b]New[/b] long-press a shelf book to reload its cover (clear cache & regenerate, source untouched) or enter multi-select</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.10" changeDate="December 11, 2026">
         <changelogtext>[b]Komiho 1.9.10[/b]</changelogtext>
         <changelogtext>[b]Fixed[/b] WebDAV covers no longer burn traffic via full downloads; only the first image is read and covers are skipped when Range is unsupported. Reading prefetch unchanged</changelogtext>

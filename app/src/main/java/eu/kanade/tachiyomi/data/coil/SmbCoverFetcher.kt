@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.data.coil
 
+import app.mihonsy.komga.data.CoverQualityPrefs
 import android.content.Context
 import android.graphics.Bitmap
 import coil3.ImageLoader
@@ -69,7 +70,7 @@ class SmbCoverFetcher(
     }
 
     /** 缓存键：v2 前缀（封面规则改 cover 优先作废旧缓存）+ connId + relPath + lastModified（远端文件替换后自动失效）。 */
-    private val cacheKey: String get() = "v2;${data.conn.id};${data.relPath};${data.lastModified}"
+    private val cacheKey: String get() = CoverQualityPrefs.keyPrefix() + "v2;${data.conn.id};${data.relPath};${data.lastModified}"
 
     private fun cacheFile(): File {
         val dir = File(context.filesDir, "komiho_smb_browse_covers").apply { mkdirs() }
@@ -105,7 +106,7 @@ class SmbCoverFetcher(
             // cover 优先/自然序取第一张图 → 读该图字节。目录封面多一次列目录请求，
             // 生成后走 filesDir 缓存，不再重复发起。
             data.isDir -> readDirectoryFirstImageBytes(password)?.let { raw ->
-                decodeSampled({ ByteArrayInputStream(raw) }, MAX_PX)
+                decodeSampled({ ByteArrayInputStream(raw) }, maxPx)
             }
             // SY: PDF 封面 = 整本落本地临时文件，系统 PdfRenderer 渲第 0 页（与 LocalCoverFetcher 同口径）。
             data.isPdf -> readPdfFirstPageBitmap(password)
@@ -117,17 +118,17 @@ class SmbCoverFetcher(
                 // 单图：直接读文件字节。
                 SmbSessionManager.openFile(data.conn, password, data.relPath).use { f ->
                     f.getInputStream().buffered().use { it.readBytes() }
-                }.let { raw -> decodeSampled({ ByteArrayInputStream(raw) }, MAX_PX) }
+                }.let { raw -> decodeSampled({ ByteArrayInputStream(raw) }, maxPx) }
             else ->
                 // 归档：首图与阅读器同一口径（cover 优先，无 cover 则自然序 2<10）。
                 readArchiveFirstImage(password)?.let { raw ->
-                    decodeSampled({ ByteArrayInputStream(raw) }, MAX_PX)
+                    decodeSampled({ ByteArrayInputStream(raw) }, maxPx)
                 }
         }
         return bitmap?.let { bmp ->
             runCatching {
                 ByteArrayOutputStream().use { out ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                    bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
                     out.toByteArray()
                 }
             }.getOrNull().also { bmp.recycle() }
@@ -192,7 +193,7 @@ class SmbCoverFetcher(
                 }
             }.getOrNull() ?: return null
         }
-        return PdfRenderFallback.renderPageBitmap(tmp.absolutePath, 0, MAX_PX)
+        return PdfRenderFallback.renderPageBitmap(tmp.absolutePath, 0, maxPx)
     }
 
     /**
@@ -220,7 +221,7 @@ class SmbCoverFetcher(
             }
             val book = runCatching { MobiExtractor.extractImages(tmp, pagesDir) }.getOrNull() ?: return null
             val img = book.coverFile ?: book.imageFiles.firstOrNull() ?: return null
-            decodeSampled({ ByteArrayInputStream(img.readBytes()) }, MAX_PX)
+            decodeSampled({ ByteArrayInputStream(img.readBytes()) }, maxPx)
         } catch (e: Throwable) {
             logcat(LogPriority.INFO) { "[SmbCover] MOBI 封面生成失败：$relPath — ${e.message}" }
             null
@@ -241,8 +242,9 @@ class SmbCoverFetcher(
     }
 
     companion object {
-        private const val MAX_PX = 450
-        private const val JPEG_QUALITY = 80
+        // 1.9.11：封面质量档位动态读取。
+        private val maxPx: Int get() = CoverQualityPrefs.current().maxPx
+        private val jpegQuality: Int get() = CoverQualityPrefs.current().jpegQuality
 
         /** MOBI/AZW3/AZW 抽图用的临时目录（cacheDir 下，抽完即清；与章节封面那条路分开）。 */
         private const val DIR_MOBI = "komiho_smb_mobi_cover_browse"
@@ -265,7 +267,7 @@ data class SmbCoverData(
 
 class SmbCoverKeyer : Keyer<SmbCoverData> {
     override fun key(data: SmbCoverData, options: Options): String {
-        return "v2;${data.conn.id};${data.relPath};${data.lastModified}"
+        return CoverQualityPrefs.keyPrefix() + "v2;${data.conn.id};${data.relPath};${data.lastModified}"
     }
 }
 // SY <--

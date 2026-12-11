@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.data.coil
 
 import android.content.Context
 import android.graphics.Bitmap
+import app.mihonsy.komga.data.CoverQualityPrefs
 import coil3.ImageLoader
 import coil3.decode.DataSource
 import coil3.decode.ImageSource
@@ -80,7 +81,7 @@ class LocalCoverFetcher(
     }
 
     /** 缓存键：uri + lastModified（文件被替换后 lastModified 变化 → 自动失效）。 */
-    private val cacheKey: String get() = "${data.file.uri};${data.lastModified}"
+    private val cacheKey: String get() = app.mihonsy.komga.data.CoverQualityPrefs.keyPrefix() + "${data.file.uri};${data.lastModified}"
 
     private fun cacheFile(): File {
         val dir = File(context.filesDir, DIR).apply { mkdirs() }
@@ -126,7 +127,7 @@ class LocalCoverFetcher(
                     imgs.firstOrNull { it.name == picked }
                 }
                 when {
-                    pickedImg != null -> decodeSampled({ pickedImg.openInputStream() }, MAX_PX)
+                    pickedImg != null -> decodeSampled({ pickedImg.openInputStream() }, maxPx)
                     else -> files.firstOrNull { Archive.isSupported(it) }?.let { f ->
                         f.archiveReader(context).use { reader ->
                             val name = reader.useEntries { seq ->
@@ -139,7 +140,7 @@ class LocalCoverFetcher(
                                 // 先整段读入内存再解码：archiveReader 的 PFD 会在 .use 结束时关闭，
                                 // 若把流带出去二次开档读 mmap 会触发 native 闪退。
                                 val raw = stream.readBytes()
-                                decodeSampled({ ByteArrayInputStream(raw) }, MAX_PX)
+                                decodeSampled({ ByteArrayInputStream(raw) }, maxPx)
                             }
                         }
                     }
@@ -158,7 +159,7 @@ class LocalCoverFetcher(
                         // 先整段读入内存再解码：archiveReader 的 PFD 会在 .use 结束时关闭，
                         // 若把流带出去二次开档读 mmap 会触发 native 闪退。
                         val raw = stream.readBytes()
-                        decodeSampled({ ByteArrayInputStream(raw) }, MAX_PX)
+                        decodeSampled({ ByteArrayInputStream(raw) }, maxPx)
                     }
                 }
             }
@@ -178,10 +179,10 @@ class LocalCoverFetcher(
                 } else {
                     context.contentResolver.openFileDescriptor(file.uri, "r") ?: return@runCatching null
                 }
-                pfd.use { PdfRenderFallback.renderPageBitmap(it, 0, MAX_PX) }
+                pfd.use { PdfRenderFallback.renderPageBitmap(it, 0, maxPx) }
             }.getOrNull()
             // SY <--
-            ImageUtil.isImage(file.name) -> decodeSampled({ file.openInputStream() }, MAX_PX)
+            ImageUtil.isImage(file.name) -> decodeSampled({ file.openInputStream() }, maxPx)
             // SY --> Komiho: MOBI/AZW3/AZW 封面 = 整本落临时文件 → libmobi 抽「EXTH 封面 / 首图」
             //（与 SMB / WebDAV 的 generateFromMobi 同口径）。SAF 的 content:// 拿不到可直读路径，
             // 而 libmobi 只吃文件路径，所以必须先拷一份临时文件；DRM 书 / 纯文字书抽不出图 → 无封面。
@@ -192,7 +193,7 @@ class LocalCoverFetcher(
         return bitmap?.let { bmp ->
             runCatching {
                 ByteArrayOutputStream().use { out ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                    bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
                     out.toByteArray()
                 }
             }.getOrNull().also { bmp.recycle() }
@@ -233,7 +234,7 @@ class LocalCoverFetcher(
             }
             val book = runCatching { MobiExtractor.extractImages(tmp, pagesDir) }.getOrNull() ?: return null
             val img = book.coverFile ?: book.imageFiles.firstOrNull() ?: return null
-            decodeSampled({ ByteArrayInputStream(img.readBytes()) }, MAX_PX)
+            decodeSampled({ ByteArrayInputStream(img.readBytes()) }, maxPx)
         } catch (e: Throwable) {
             logcat(LogPriority.INFO) { "[LocalCover] MOBI 封面生成失败：${file.name} — ${e.message}" }
             null
@@ -253,10 +254,21 @@ class LocalCoverFetcher(
         /** 封面缓存目录名（filesDir 下）。设为 public 供设置页统计/清除，避免目录名漂移。 */
         const val DIR = "komiho_local_covers"
 
+        /** 1.9.11：长按「重新加载封面」——删除该本地图书对应的磁盘缓存（含当前档位前缀）。 */
+        fun invalidateCache(context: Context, data: LocalCoverData) {
+            runCatching {
+                val key = app.mihonsy.komga.data.CoverQualityPrefs.keyPrefix() + "${data.file.uri};${data.lastModified}"
+                val md = MessageDigest.getInstance("SHA-256")
+                val sha = md.digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+                File(File(context.filesDir, DIR), "v4-$sha.jpg").delete()
+            }
+        }
+
         // 主流客户端的封面缩略图档位：封面格子实际显示尺寸远小于此，450px 足够；
         // 配 q80 单张约 40–70KB，本地缓存（komiho_local_covers）能装上千张而不占 Komga 共享池。
-        private const val MAX_PX = 450
-        private const val JPEG_QUALITY = 80
+        // 1.9.11：封面质量档位（低/中/高）动态读取，默认中档=450px/q80 与存量一致。
+        private val maxPx: Int get() = app.mihonsy.komga.data.CoverQualityPrefs.current().maxPx
+        private val jpegQuality: Int get() = app.mihonsy.komga.data.CoverQualityPrefs.current().jpegQuality
 
         /** MOBI/AZW3/AZW 抽图用的临时目录（cacheDir 下，抽完即清）。 */
         private const val DIR_MOBI = "komiho_local_mobi_cover"
@@ -276,7 +288,7 @@ data class LocalCoverData(
  */
 class LocalCoverKeyer : Keyer<LocalCoverData> {
     override fun key(data: LocalCoverData, options: Options): String {
-        return "${data.file.uri};${data.lastModified}"
+        return app.mihonsy.komga.data.CoverQualityPrefs.keyPrefix() + "${data.file.uri};${data.lastModified}"
     }
 }
 // SY <--

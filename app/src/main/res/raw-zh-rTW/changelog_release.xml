@@ -5,6 +5,11 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.11" changeDate="December 11,2026">
+        <changelogtext>[b]Komiho 1.9.11[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 封面載入品質檔位（低/中/高），設定→進階中切換；新產生的封面按新檔位生效</changelogtext>
+        <changelogtext>[b]新增[/b] 書架長按單本書彈出選單：重新載入封面（清快取重新產生，不動原檔）或進入多選</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.10" changeDate="December 11,2026">
         <changelogtext>[b]Komiho 1.9.10[/b]</changelogtext>
         <changelogtext>[b]修復[/b] WebDAV 封面不再整本下載導致流量暴增：只讀封面首圖，伺服器不支援 Range 時放棄封面；閱讀預載入不受影響</changelogtext>

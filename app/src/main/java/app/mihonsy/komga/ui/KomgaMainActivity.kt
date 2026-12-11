@@ -4550,7 +4550,64 @@ private fun SettingsTab(
                         },
                     )
                 }
+                // SY --> Komiho: 1.9.11 封面加载质量档位（低/中/高，借鉴默读的尺寸+JPEG质量思路）。
+                // 只影响「新生成」的封面缩略图；切换档位后缓存 key 变化，旧缓存自然不命中并按需重生成。
+                var coverQuality by remember {
+                    mutableStateOf(app.mihonsy.komga.data.CoverQualityPrefs.current())
+                }
+                var showCoverQualityDialog by remember { mutableStateOf(false) }
+                TextPreferenceWidget(
+                    title = "封面加载质量",
+                    subtitle = "控制新生成封面的清晰度与体积；切换后下次显示时按新档位重新生成",
+                    widget = {
+                        Text(
+                            text = coverQuality.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    onPreferenceClick = { showCoverQualityDialog = true },
+                )
+                if (showCoverQualityDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showCoverQualityDialog = false },
+                        title = { Text("封面加载质量") },
+                        text = {
+                            Column {
+                                app.mihonsy.komga.data.CoverQuality.entries.forEach { q ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                coverQuality = q
+                                                app.mihonsy.komga.data.CoverQualityPrefs.set(q)
+                                                showCoverQualityDialog = false
+                                            }
+                                            .padding(vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        RadioButton(selected = q == coverQuality, onClick = null)
+                                        Column(Modifier.padding(start = 16.dp)) {
+                                            Text(q.label, style = MaterialTheme.typography.bodyLarge)
+                                            Text(
+                                                "最长边 ${q.maxPx}px · JPEG 质量 ${q.jpegQuality}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showCoverQualityDialog = false }) {
+                                Text(stringResource(MR.strings.action_cancel))
+                            }
+                        },
+                    )
+                }
                 // SY <--
+                // SY --> Komiho:                 // SY <--
                 // SY --> Komiho: 导出诊断日志——把落盘的诊断缓冲（含崩溃自动重启前的上一会话）导出为 txt 供分析
                 TextPreferenceWidget(
                     title = composeStringResource(R.string.settings_export_diagnostic_logs),

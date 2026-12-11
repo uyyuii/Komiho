@@ -1,5 +1,7 @@
 package app.mihonsy.komga.data.webdav
 
+import app.mihonsy.komga.data.CoverQualityPrefs
+
 import android.content.Context
 import android.graphics.Bitmap
 // SY --> Komiho Phase7: 页缓存上提为共用实现（data.remote 包），需显式导入。
@@ -77,8 +79,9 @@ object WebDavCoverCache {
     fun coverConcurrency(): Int =
         Injekt.get<PreferenceStore>().getInt(KEY_COVER_CONCURRENCY, DEFAULT_CONCURRENCY).get()
             .coerceIn(1, MAX_CONCURRENCY)
-    private const val MAX_PX = 450
-    private const val JPEG_QUALITY = 80
+    // 1.9.11：封面质量档位动态读取。
+    private val maxPx: Int get() = CoverQualityPrefs.current().maxPx
+    private val jpegQuality: Int get() = CoverQualityPrefs.current().jpegQuality
 
     /** 正在生成的章节 URL（同窗口去重：连开同一章/快速翻卷只触发一次）。 */
     private val inFlight = mutableSetOf<String>()
@@ -113,13 +116,19 @@ object WebDavCoverCache {
     /** 是否 WebDAV 章节（双格式 webdav://connId/URL 与 webdav:URL）。 */
     fun isWebDavChapter(chapterUrl: String): Boolean = chapterUrl.startsWith("webdav:")
 
+    /** 1.9.11：长按「重新加载封面」——删缓存文件并清失败退避，使下次可立即重新生成。 */
+    fun invalidateCache(context: Context, chapterUrl: String) {
+        runCatching { coverFile(context, chapterUrl)?.delete() }
+        synchronized(failAt) { failAt.remove(chapterUrl) }
+    }
+
     /** 封面缓存文件（不管存在与否）；URL 解析失败返回 null。 */
     private fun coverFile(context: Context, chapterUrl: String): File? {
         val fullUrl = runCatching { WebDavConnectionStore.extractFullUrl(chapterUrl) }.getOrNull()
         if (fullUrl.isNullOrBlank()) return null
         val dir = File(context.filesDir, DIR).apply { mkdirs() }
         // v2 前缀：封面口径修正（存储序→自然序）后旧缓存内容可能是错误页面，直接作废重生成。
-        return File(dir, "v3-" + sha256(fullUrl) + ".jpg")
+        return File(dir, "v3-" + sha256(CoverQualityPrefs.keyPrefix() + fullUrl) + ".jpg")
     }
 
     /** 只读缓存、不触发生成。**与档位无关**：档位 0（关闭）只表示不再拉取新封面，
@@ -293,7 +302,7 @@ object WebDavCoverCache {
             val raw = runCatching {
                 h.getInputStream(firstName)?.use { it.readBytes() }
             }.getOrNull() ?: return
-            val bmp = decodeSampled({ ByteArrayInputStream(raw) }, MAX_PX) ?: return
+            val bmp = decodeSampled({ ByteArrayInputStream(raw) }, maxPx) ?: return
             writeCover(bmp, target)
         }
     }
@@ -338,7 +347,7 @@ object WebDavCoverCache {
                 }
             }.getOrNull() ?: return
         }
-        val bmp = PdfRenderFallback.renderPageBitmap(tmp.absolutePath, 0, MAX_PX) ?: return
+        val bmp = PdfRenderFallback.renderPageBitmap(tmp.absolutePath, 0, maxPx) ?: return
         writeCover(bmp, target)
     }
 
@@ -386,7 +395,7 @@ object WebDavCoverCache {
             MobiExtractor.extractImages(tmp, File(dir, "pages_" + sha256(fullUrl)))
         }.getOrNull() ?: return
         val img = book.coverFile ?: book.imageFiles.firstOrNull() ?: return
-        val bmp = decodeSampled({ ByteArrayInputStream(img.readBytes()) }, MAX_PX) ?: return
+        val bmp = decodeSampled({ ByteArrayInputStream(img.readBytes()) }, maxPx) ?: return
         writeCover(bmp, target)
     }
 
@@ -412,7 +421,7 @@ object WebDavCoverCache {
             ?.let { name -> images.firstOrNull { it.name == name } }
         if (picked != null) {
             val raw = fetchBytes(conn, picked.url)
-            val bmp = decodeSampled({ ByteArrayInputStream(raw) }, MAX_PX) ?: return
+            val bmp = decodeSampled({ ByteArrayInputStream(raw) }, maxPx) ?: return
             writeCover(bmp, target)
             return
         }
@@ -451,7 +460,7 @@ object WebDavCoverCache {
         runCatching {
             val tmp = File(target.parentFile, target.nameWithoutExtension + ".tmp")
             ByteArrayOutputStream().use { out ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
                 tmp.writeBytes(out.toByteArray())
             }
             if (tmp.renameTo(target)) {

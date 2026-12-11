@@ -1,5 +1,10 @@
 # Komiho Changelog
 
+## v1.9.11 (2026-12-11)
+
+- Added cover loading quality levels (low/medium/high, inspired by MoreReader's size + JPEG quality), switchable in Settings > Advanced; newly generated covers apply the chosen level
+- Added long-press menu on a shelf book to reload its cover (clears just that book's cache and regenerates, source files untouched) or enter multi-select
+
 ## v1.9.10 (2026-12-11)
 
 - Fixed WebDAV covers inflating traffic/cache via full-file downloads; covers now read only the needed first image and are skipped (not fully downloaded) when the server lacks Range support or the file is rar/7z. In-reader prefetch/fallback is unchanged

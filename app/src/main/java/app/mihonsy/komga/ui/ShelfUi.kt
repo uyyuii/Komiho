@@ -86,6 +86,7 @@ import app.mihonsy.komga.data.webdav.ChapterPageCountMemo
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
 import eu.kanade.tachiyomi.data.coil.LocalCoverData
+import eu.kanade.tachiyomi.data.coil.LocalCoverFetcher
 import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
 import app.mihonsy.komga.data.cloud115.Cloud115CoverCache
 import app.mihonsy.komga.data.smb.SmbCoverCache
@@ -120,6 +121,38 @@ internal data class ShelfBook(
 private fun shelfFolder(url: String): String {
     val body = if (url.contains("://")) url.substringAfter("://") else url
     return body.substringBeforeLast('/', "")
+}
+
+/**
+ * 1.9.11：长按「重新加载封面」——按来源删除该书对应的磁盘封面缓存，清掉失败退避，
+ * 并清 Coil 内存缓存；随后由调用方递增 queryTick 触发重新生成。只动缓存，不碰原文件。
+ */
+private fun reloadShelfBookCover(context: android.content.Context, book: ShelfBook) {
+    try {
+        val url = book.chapterUrl
+        when {
+            WebDavCoverCache.isWebDavChapter(url) -> WebDavCoverCache.invalidateCache(context, url)
+            SmbCoverCache.isSmbChapter(url) -> SmbCoverCache.invalidateCache(context, url)
+            Cloud115CoverCache.isCloud115Chapter(url) -> Cloud115CoverCache.invalidateCache(context, url)
+            else -> {
+                // 本地来源：从 coverModel 反推 LocalCoverData；若拿不到则按 URL 解析文件。
+                val data = book.coverModel as? LocalCoverData
+                if (data != null) {
+                    LocalCoverFetcher.invalidateCache(context, data)
+                } else {
+                    resolveLocalFile(url)?.let { f ->
+                        LocalCoverFetcher.invalidateCache(
+                            context,
+                            LocalCoverData(f, runCatching { f.lastModified() }.getOrDefault(0L)),
+                        )
+                    }
+                }
+            }
+        }
+        coil3.SingletonImageLoader.get(context.applicationContext).memoryCache?.clear()
+    } catch (t: Throwable) {
+        android.widget.Toast.makeText(context, "封面缓存清理失败：${t.message}", android.widget.Toast.LENGTH_SHORT).show()
+    }
 }
 
 /**
@@ -280,6 +313,8 @@ internal fun AllBooksTab(
     var sourceMenu by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf(setOf<String>()) }
     var infoBook by remember { mutableStateOf<ShelfBook?>(null) }
+    // 1.9.11：长按单本书弹出菜单（重新加载封面 / 多选此书），不再直接进多选。
+    var coverMenuBook by remember { mutableStateOf<ShelfBook?>(null) }
     var groupDialog by remember { mutableStateOf(false) }
     var groupText by remember { mutableStateOf("") }
     var sortMenu by remember { mutableStateOf(false) }
@@ -618,7 +653,7 @@ internal fun AllBooksTab(
                                     onOpenReader(book.chapterUrl, book.rep.mangaId, book.rep.chapterId, book.rep.lastPageRead.toInt())
                                 }
                             },
-                            onLongClick = { selection = selection + book.chapterUrl },
+                            onLongClick = { coverMenuBook = book },
                             onInfo = { infoBook = book },
                             onOpenLocation = { onOpenLocation(book.chapterUrl) },
                             onToggleFinished = {
@@ -669,7 +704,7 @@ internal fun AllBooksTab(
                                 onOpenReader(book.chapterUrl, book.rep.mangaId, book.rep.chapterId, book.rep.lastPageRead.toInt())
                             }
                         },
-                        onLongClick = { selection = selection + book.chapterUrl },
+                        onLongClick = { coverMenuBook = book },
                     )
                 }
             }
@@ -681,6 +716,41 @@ internal fun AllBooksTab(
             infoBook = null
             onOpenLocation(book.chapterUrl)
         })
+    }
+
+    // 1.9.11：长按单本书的菜单——重新加载封面 / 进入多选。
+    coverMenuBook?.let { book ->
+        AlertDialog(
+            onDismissRequest = { coverMenuBook = null },
+            title = { Text(book.rep.chapterName.ifBlank { "书籍操作" }) },
+            text = {
+                Column {
+                    Text(
+                        "当前封面加载档位：${app.mihonsy.komga.data.CoverQualityPrefs.current().label}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    TextButton(
+                        onClick = {
+                            reloadShelfBookCover(context, book)
+                            queryTick++
+                            coverMenuBook = null
+                            android.widget.Toast.makeText(context, "正在重新加载封面", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("重新加载封面") }
+                    TextButton(
+                        onClick = {
+                            selection = selection + book.chapterUrl
+                            coverMenuBook = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("选择此书（多选）") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { coverMenuBook = null }) { Text("关闭") } },
+        )
     }
 
     if (groupDialog) {

@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.util.pdf
 
+import mihon.core.common.archive.RandomAccessSource
 import java.io.Closeable
 import java.io.RandomAccessFile
 import java.nio.MappedByteBuffer
@@ -17,36 +18,71 @@ import java.nio.channels.FileChannel
  * - 顺序扫描按 [CHUNK_BYTES] 分块读，块间保留 `needle.size - 1` 重叠，内存恒定；
  * - 超过 2GB（ByteBuffer 索引上限）的文件退回 `RandomAccessFile` 逐段读，同样不进堆。
  */
-class PdfSource(path: String) : Closeable {
+class PdfSource : Closeable {
 
-    private val raf = RandomAccessFile(path, "r")
+    /**
+     * Komiho 1.9.12: 后端二选一。
+     * - 本地：走 mmap + RandomAccessFile（阅读器主路径，性能不变）；
+     * - 远程：走 [RandomAccessSource]（WebDAV Range 随机读，封面只抽首页内嵌 JPEG，
+     *   绝不整本下载）。远程源由构造方创建并独占，[close] 时一并关闭。
+     */
+    private val raf: RandomAccessFile?
+    private val mapped: MappedByteBuffer?
+    private val remote: RandomAccessSource?
 
     /** 文件长度；超过 Int.MAX_VALUE 时截断（2GB 上限，PDF 实际用不到）。 */
-    val size: Int = raf.length().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val size: Int
 
-    private val mapped: MappedByteBuffer? = if (raf.length() <= Int.MAX_VALUE) {
-        runCatching {
-            raf.channel.map(FileChannel.MapMode.READ_ONLY, 0, raf.length())
-        }.getOrNull()
-    } else {
-        null
+    constructor(path: String) {
+        val file = RandomAccessFile(path, "r")
+        this.raf = file
+        this.remote = null
+        this.mapped = if (file.length() <= Int.MAX_VALUE) {
+            runCatching {
+                file.channel.map(FileChannel.MapMode.READ_ONLY, 0, file.length())
+            }.getOrNull()
+        } else {
+            null
+        }
+        this.size = file.length().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    constructor(source: RandomAccessSource) {
+        this.raf = null
+        this.mapped = null
+        this.remote = source
+        this.size = source.size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     /** 读一个字节；越界返回 0（调用方都带边界判断，这里只是兜底）。 */
     fun get(index: Int): Byte {
         if (index < 0 || index >= size) return 0
+        remote?.let { return it.read(index.toLong(), 1).firstOrNull() ?: 0 }
         mapped?.let { return it.get(index) }
-        return synchronized(raf) {
+        return synchronized(raf!!) {
             raf.seek(index.toLong())
             raf.read().toByte()
         }
     }
 
-    /** 读一段字节，越界自动裁剪。 */
+    /** 读一段字节，越界自动裁剪。远程源单次 read 可能短读，循环补齐到 [length]。 */
     fun read(offset: Int, length: Int): ByteArray {
         if (offset < 0 || length <= 0) return ByteArray(0)
         val len = minOf(length, size - offset)
         if (len <= 0) return ByteArray(0)
+        val remoteSource = remote
+        if (remoteSource != null) {
+            val out = ByteArray(len)
+            var filled = 0
+            while (filled < len) {
+                val chunk = remoteSource.read((offset + filled).toLong(), len - filled)
+                if (chunk.isEmpty()) break
+                val n = minOf(chunk.size, len - filled)
+                System.arraycopy(chunk, 0, out, filled, n)
+                filled += n
+            }
+            return if (filled == len) out else out.copyOf(filled)
+        }
         val out = ByteArray(len)
         val buf = mapped
         if (buf != null) {
@@ -58,7 +94,7 @@ class PdfSource(path: String) : Closeable {
             }
             return out
         }
-        synchronized(raf) {
+        synchronized(raf!!) {
             raf.seek(offset.toLong())
             raf.readFully(out)
         }
@@ -109,7 +145,8 @@ class PdfSource(path: String) : Closeable {
     }
 
     override fun close() {
-        runCatching { raf.close() }
+        runCatching { raf?.close() }
+        runCatching { remote?.close() }
     }
 
     private companion object {

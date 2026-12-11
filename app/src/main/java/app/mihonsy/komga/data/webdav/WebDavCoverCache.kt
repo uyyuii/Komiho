@@ -13,7 +13,7 @@ import eu.kanade.tachiyomi.data.coil.decodeCoverBitmapCropped
 import eu.kanade.tachiyomi.util.pickCoverFirstImage
 import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
 import eu.kanade.tachiyomi.util.mobi.MobiExtractor
-import eu.kanade.tachiyomi.util.pdf.PdfRenderFallback
+import eu.kanade.tachiyomi.util.pdf.PdfParser
 import tachiyomi.source.local.io.Format
 import kotlinx.coroutines.flow.MutableStateFlow
 // SY: 散图目录封面需在后台上拉目录（PROPFIND 为 suspend）。
@@ -308,8 +308,16 @@ object WebDavCoverCache {
     }
 
     /**
-     * SY: PDF 章节封面 —— 整本落本地临时文件，系统 PdfRenderer 渲第 0 页
-     * （与 LocalCoverFetcher / SmbCoverFetcher 同口径）。加密 PDF 渲不出来则放弃（阅读器会弹密码框）。
+     * Komiho 1.9.12: PDF 章节封面 —— 走 Range 随机读，只拉 xref + 首页内嵌 JPEG，
+     * **不再整本下载到 komiho_webdav_pdf_cover**。
+     *
+     * 旧实现把整本 PDF 落到 cacheDir（几百 MB 的画集意味着几百 MB 流量 + 磁盘），
+     * 再用系统 PdfRenderer 渲第 0 页。现在复用阅读器的 [PdfParser]：它经
+     * [WebDavRandomAccessSource]（fallbackCacheDir=null，服务器不支持 Range 直接放弃）
+     * 只读 xref/页树定位首页，再用 `rawStreamBytes` 按 `/Length` 精准拉首页那张 JPEG
+     * （通常几百 KB~几 MB），采样压缩落盘。解析/抽取失败（矢量首页、加密、无 Range）
+     * 一律放弃本次封面 —— 与 1.9.10 zip 封面「只读不整本下载」同口径，绝不烧流量。
+     * 加密 PDF 正文仍可由阅读器 PDFium 打开（弹密码框），封面空不影响阅读。
      */
     private fun generateFromPdf(
         context: Context,
@@ -318,37 +326,35 @@ object WebDavCoverCache {
         target: File,
         insecureTls: Boolean,
     ) {
-        val dir = File(context.cacheDir, "komiho_webdav_pdf_cover").apply { mkdirs() }
-        val tmp = File(dir, sha256(fullUrl) + ".pdf")
-        if (!tmp.exists() || tmp.length() == 0L) {
-            runCatching {
-                val src = WebDavRandomAccessSource(
-                    url = fullUrl,
-                    username = credentials?.first?.ifBlank { null },
-                    password = credentials?.second?.ifBlank { null },
-                    insecureTls = insecureTls,
-                    // SY --> Komiho 1.9.10: 封面只读——不提供整本回退目录，不支持 Range
-                    // 时探测直接抛错放弃封面，绝不整本下载（阅读器路径不受影响）。
-                    fallbackCacheDir = null,
-                    // SY <--
-                    cacheMaxBytes = CacheLimits.maxBytes(context),
-                )
-                src.use { s ->
-                    val len = s.size
-                    FileOutputStream(tmp).use { out ->
-                        var offset = 0L
-                        while (offset < len) {
-                            val buf = s.read(offset, min(1 shl 20, (len - offset).toInt()))
-                            if (buf.isEmpty()) break
-                            out.write(buf)
-                            offset += buf.size
-                        }
-                    }
-                }
-            }.getOrNull() ?: return
+        val source = WebDavRandomAccessSource(
+            url = fullUrl,
+            username = credentials?.first?.ifBlank { null },
+            password = credentials?.second?.ifBlank { null },
+            insecureTls = insecureTls,
+            // 封面只读：不提供整本回退目录。服务器不支持 Range / rar 类强制回退时探测
+            // 直接抛错放弃封面，绝不整本下载（阅读器 ChapterLoader 仍带 fallback）。
+            fallbackCacheDir = null,
+            cacheMaxBytes = CacheLimits.maxBytes(context),
+        )
+        val parser = try {
+            PdfParser(source)
+        } catch (e: Exception) {
+            runCatching { source.close() }
+            logcat(LogPriority.INFO) { "[WebDavCover] PDF 解析失败，放弃封面：${e.message}" }
+            return
         }
-        val bmp = PdfRenderFallback.renderPageBitmap(tmp.absolutePath, 0, maxPx) ?: return
-        writeCover(bmp, target)
+        try {
+            if (!parser.parseOk || parser.isEncrypted()) return
+            val img = parser.bestImageForPage(0) ?: return
+            // 只认内嵌 JPEG（DCTDecode）——漫画首页绝大多数是整页 JPEG，可原字节直通解码。
+            // 矢量/文本首页抽不出内嵌图 → 放弃封面（不再整本下载去栅格化）。
+            if (!img.filter.equals("DCTDecode", ignoreCase = true)) return
+            val raw = parser.rawStreamBytes(img.objNum) ?: return
+            val bmp = decodeSampled({ ByteArrayInputStream(raw) }, maxPx) ?: return
+            writeCover(bmp, target)
+        } finally {
+            parser.close()
+        }
     }
 
     /**

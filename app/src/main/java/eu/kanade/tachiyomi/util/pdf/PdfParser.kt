@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.util.pdf
 
 import android.util.Log
 import eu.kanade.tachiyomi.diagnostic.DiagLog
+import mihon.core.common.archive.RandomAccessSource
 import java.io.RandomAccessFile
 import java.util.zip.Inflater
 
@@ -24,16 +25,24 @@ import java.util.zip.Inflater
  * 内存说明：**不整份读入内存**。所有访问都经 [PdfSource]（mmap + 分块扫描），
  * 常驻内存只与「当前访问的对象/流」有关，与文件总大小无关。
  */
-class PdfParser(path: String) {
+class PdfParser private constructor(
+    private val src: PdfSource,
+    /** false = 禁止全文件扫描兜底（远程 Range 源用，防止页树残缺时把整本拉下来）。 */
+    private val allowFullScan: Boolean = true,
+) {
+
+    /** 本地构造：mmap + 分块扫描（阅读器主路径）。 */
+    constructor(path: String) : this(PdfSource(path), true)
 
     /**
-     * Komiho (2026-11-04): 改成**按需随机读取**（mmap，堆外）。
+     * Komiho 1.9.12: 远程构造 —— 底层是 WebDAV Range 随机读，解析时只拉 xref + 首页
+     * 内嵌 JPEG（几百 KB），不再把整本 PDF 下载到 komiho_webdav_pdf_cover。
      *
      * 以前这里是 `File.readBytes()`：整份文件进堆并整章常驻 —— 352MB 的画集就是 352MB 常驻，
      * 再叠加渲染位图必然 OOM，而且 2GB 的扫描本根本没有那么多堆可用。现在内存只随「当前访问
      * 的对象/流」增长，与文件总大小无关。
      */
-    private val src = PdfSource(path)
+    constructor(source: RandomAccessSource) : this(PdfSource(source), allowFullScan = false)
 
     /** objnum -> 对象在文件中的起始偏移（"N G obj" 起点） */
     private val objStart = mutableMapOf<Int, Int>()
@@ -104,7 +113,7 @@ class PdfParser(path: String) {
         // 便宜的一步先试：xref 已经读出对象表、只缺 /Root（xref 流文档常见：/Root 在 xref 流字典里，
         // 而字典解析偶尔拿不到）。扫一遍 /Root 再试即可，不必整本重建对象表 ——
         // 205MB 的扫描本正是这种情况（`objs=869, root=null`），整本重建反而是最贵的一步。
-        if (pageList.isEmpty() && objStart.isNotEmpty() && rootRef == null) {
+        if (allowFullScan && pageList.isEmpty() && objStart.isNotEmpty() && rootRef == null) {
             val recovered = scanLastRef("/Root")
             if (recovered != null) {
                 rootRef = recovered
@@ -115,7 +124,7 @@ class PdfParser(path: String) {
 
         // 页树没走全（或一页都没有）也要重建：205MB 那本的 xref 只读出 869 个对象，
         // 遍历到缺失的分支就静默停下 —— 日志里 `pages=3`、实际 166 页，就是这种情况。
-        if (pageList.isEmpty() || pageTreeIncomplete) {
+        if (allowFullScan && (pageList.isEmpty() || pageTreeIncomplete)) {
             DiagLog.w(
                 TAG,
                 "page tree incomplete (pages=${pageList.size}/$expectedPageCount, objs=${objStart.size}), rebuild by scanning",
@@ -138,7 +147,7 @@ class PdfParser(path: String) {
 
         // 仍不完整：放宽扫描（不再要求行首）**只补缺失对象**，不覆盖已有偏移，再试一次。
         // 有些 PDF 的对象头不在行首（跟在 `>>` 或 `stream...endstream` 之后），严格模式会漏掉。
-        if (pageTreeIncomplete) {
+        if (allowFullScan && pageTreeIncomplete) {
             DiagLog.w(
                 TAG,
                 "still incomplete (pages=${pageList.size}/$expectedPageCount), relaxed scan to fill missing objects",

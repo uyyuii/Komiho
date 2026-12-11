@@ -1274,11 +1274,14 @@ private fun KomgaMainScreen(
     // Komiho 1.9.3: 底部四个入口（书架/续读/历史/文件）都是顶层页面，
     // 系统返回不应该从其中任何一个跳回「来源仪表盘」。书架详情由 ShelfDetailPage
     // 自己的 BackHandler 逐层 pop；这里只处理搜索/菜单和旧的 Komga 来源子页。
+    // Komiho 1.9.12: Browse（文件库 tab）从豁免集合移除 —— 在目录最上级再按返回，
+    // 不再退出软件，而是回落到下面 `currentTab != firstTabOrdinal` 分支切回书架。
+    // 文件库在子目录时由其自身 BackHandler（见 LocalFileBrowser 内 stack 判断）优先逐级
+    // 返回，只有 stack 空（最上级）时才冒泡到这里。
     val topLevelTabOrdinals = setOf(
         MainTab.Shelf.ordinal,
         MainTab.Continue.ordinal,
         MainTab.History.ordinal,
-        MainTab.Browse.ordinal,
     )
     val interceptBack = !showAddSource && (searchOpen || shelfSearchOpen || shelfMenuOpen ||
         (isRootActivity && currentTab != firstTabOrdinal && currentTab !in topLevelTabOrdinals))

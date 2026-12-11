@@ -6,6 +6,11 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.12" changeDate="December 11, 2026">
+        <changelogtext>[b]Komiho 1.9.12[/b]</changelogtext>
+        <changelogtext>[b]Fixed[/b] WebDAV PDF covers no longer download the whole file: only the first page's embedded image is fetched via HTTP Range, skipped when not extractable (vector/encrypted)</changelogtext>
+        <changelogtext>[b]Fixed[/b] Back gesture at the top level of the File Library (4th tab) now returns to the Shelf tab instead of exiting the app</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.11" changeDate="December 11, 2026">
         <changelogtext>[b]Komiho 1.9.11[/b]</changelogtext>
         <changelogtext>[b]New[/b] cover loading quality levels (low/medium/high), switchable in Settings > Advanced; new covers apply the chosen level</changelogtext>

@@ -1,5 +1,10 @@
 # Komiho Changelog
 
+## v1.9.12 (2026-12-11)
+
+- Fixed WebDAV PDF covers no longer download the whole file: now only the first page's embedded image is fetched via HTTP Range; covers are skipped (never fully downloaded) for vector/encrypted PDFs
+- Fixed back gesture at the top level of the File Library (4th tab) to return to the Shelf tab instead of exiting the app
+
 ## v1.9.11 (2026-12-11)
 
 - Added cover loading quality levels (low/medium/high, inspired by MoreReader's size + JPEG quality), switchable in Settings > Advanced; newly generated covers apply the chosen level

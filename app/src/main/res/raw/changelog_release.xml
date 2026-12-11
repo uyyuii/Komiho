@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.12" changeDate="December 11,2026">
+        <changelogtext>[b]Komiho 1.9.12[/b]</changelogtext>
+        <changelogtext>[b]修复[/b] WebDAV 里的 PDF 封面不再整本下载：改为按 Range 只读取首页内嵌图片生成封面，矢量/加密等抽不出时放弃封面</changelogtext>
+        <changelogtext>[b]修复[/b] 文件库（第四个 tab）在目录最上级再手势返回时不再退出软件，改为回到书架 tab</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.11" changeDate="December 11,2026">
         <changelogtext>[b]Komiho 1.9.11[/b]</changelogtext>
         <changelogtext>[b]新增[/b] 封面加载质量档位（低/中/高），设置→高级中切换；新生成的封面按新档位生效</changelogtext>

@@ -248,7 +248,11 @@ object WebDavCoverCache {
             password = credentials?.second?.ifBlank { null },
             // 连接级「忽略 HTTPS 证书校验」。
             insecureTls = insecureTls,
-            fallbackCacheDir = File(context.cacheDir, "webdav_fallback"),
+            // SY --> Komiho 1.9.10: 封面只读——不提供整本回退目录。服务器不支持 Range
+            // 或 rar/7z 时会直接放弃（探测/ensureFallbackFile 抛错），绝不因生成封面
+            // 而整本下载烧流量。阅读器 ChapterLoader 仍带 fallback，预加载不受影响。
+            fallbackCacheDir = null,
+            // SY <--
             cacheMaxBytes = CacheLimits.maxBytes(context),
         )
         val delegate: ArchiveHandle = try {
@@ -314,7 +318,10 @@ object WebDavCoverCache {
                     username = credentials?.first?.ifBlank { null },
                     password = credentials?.second?.ifBlank { null },
                     insecureTls = insecureTls,
-                    fallbackCacheDir = File(context.cacheDir, "webdav_fallback"),
+                    // SY --> Komiho 1.9.10: 封面只读——不提供整本回退目录，不支持 Range
+                    // 时探测直接抛错放弃封面，绝不整本下载（阅读器路径不受影响）。
+                    fallbackCacheDir = null,
+                    // SY <--
                     cacheMaxBytes = CacheLimits.maxBytes(context),
                 )
                 src.use { s ->
@@ -355,7 +362,10 @@ object WebDavCoverCache {
                     username = credentials?.first?.ifBlank { null },
                     password = credentials?.second?.ifBlank { null },
                     insecureTls = insecureTls,
-                    fallbackCacheDir = File(context.cacheDir, "webdav_fallback"),
+                    // SY --> Komiho 1.9.10: 封面只读——不提供整本回退目录，不支持 Range
+                    // 时探测直接抛错放弃封面，绝不整本下载（阅读器路径不受影响）。
+                    fallbackCacheDir = null,
+                    // SY <--
                     cacheMaxBytes = CacheLimits.maxBytes(context),
                 )
                 src.use { s ->

@@ -6,6 +6,10 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.10" changeDate="December 11, 2026">
+        <changelogtext>[b]Komiho 1.9.10[/b]</changelogtext>
+        <changelogtext>[b]Fixed[/b] WebDAV covers no longer burn traffic via full downloads; only the first image is read and covers are skipped when Range is unsupported. Reading prefetch unchanged</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.9" changeDate="December 10, 2026">
         <changelogtext>[b]Komiho 1.9.9[/b]</changelogtext>
         <changelogtext>[b]Fixed[/b] shelf empty-state text flashing on startup</changelogtext>

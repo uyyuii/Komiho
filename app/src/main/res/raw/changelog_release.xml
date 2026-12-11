@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.10" changeDate="December 11,2026">
+        <changelogtext>[b]Komiho 1.9.10[/b]</changelogtext>
+        <changelogtext>[b]修复[/b] WebDAV 封面不再整本下载导致流量暴涨：只读封面首图，服务器不支持 Range 时放弃封面；读书预加载不受影响</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.9" changeDate="December 10,2026">
         <changelogtext>[b]Komiho 1.9.9[/b]</changelogtext>
         <changelogtext>[b]修复[/b] 启动瞬间书架空态文案一闪而过，数据加载前不再显示</changelogtext>

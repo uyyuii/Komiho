@@ -5,6 +5,10 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.10" changeDate="December 11,2026">
+        <changelogtext>[b]Komiho 1.9.10[/b]</changelogtext>
+        <changelogtext>[b]修復[/b] WebDAV 封面不再整本下載導致流量暴增：只讀封面首圖，伺服器不支援 Range 時放棄封面；閱讀預載入不受影響</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.9" changeDate="December 10,2026">
         <changelogtext>[b]Komiho 1.9.9[/b]</changelogtext>
         <changelogtext>[b]修復[/b] 啟動瞬間書架空態文字一閃而過，資料載入前不再顯示</changelogtext>

@@ -5,6 +5,11 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.13" changeDate="December 12,2026">
+        <changelogtext>[b]Komiho 1.9.13[/b]</changelogtext>
+        <changelogtext>[b]優化[/b] 書架資料夾聚合卡片角標由「N 本」改為「已讀/總本數」（如 2/8），總數依來源統計目錄內可讀書（本機/WebDAV/SMB/115）</changelogtext>
+        <changelogtext>[b]優化[/b] 書架資料夾聚合卡片書名下方改為顯示封面書（最近閱讀那本）的目前頁數，不再顯示「資料夾」</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.12" changeDate="December 11,2026">
         <changelogtext>[b]Komiho 1.9.12[/b]</changelogtext>
         <changelogtext>[b]修復[/b] WebDAV 裡的 PDF 封面不再整本下載：改為透過 Range 只讀取首頁內嵌圖片產生封面，向量/加密等無法抽出時放棄封面</changelogtext>

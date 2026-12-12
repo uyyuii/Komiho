@@ -68,6 +68,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mihonsy.komga.data.cloud115.Cloud115Api
 import app.mihonsy.komga.data.cloud115.Cloud115Connection
 import app.mihonsy.komga.data.cloud115.Cloud115ConnectionStore
 import app.mihonsy.komga.data.ShelfFilter
@@ -78,10 +79,12 @@ import app.mihonsy.komga.data.ShelfViewMode
 import app.mihonsy.komga.data.isShelfFolderKey
 import app.mihonsy.komga.data.shelfFolderKey
 import app.mihonsy.komga.data.shelfFolderPath
+import app.mihonsy.komga.data.smb.SmbBrowse
 import app.mihonsy.komga.data.smb.SmbConnection
 import app.mihonsy.komga.data.smb.SmbConnectionStore
 import app.mihonsy.komga.data.webdav.WebDavConnection
 import app.mihonsy.komga.data.webdav.WebDavConnectionStore
+import app.mihonsy.komga.data.webdav.WebDavPropfind
 import app.mihonsy.komga.data.webdav.ChapterPageCountMemo
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
@@ -94,6 +97,9 @@ import app.mihonsy.komga.data.webdav.WebDavCoverCache
 import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.source.local.io.Archive
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -164,8 +170,73 @@ private data class ShelfFolderAggregate(
     val name: String,
     val cover: Any?,
     val count: Int,
+    /** 1.9.13：文件夹内可读书的总本数（含未读）。统计失败为 0，UI 回退显示 count。 */
+    val total: Int,
     val latest: ShelfBook,
-)
+) {
+    /** 角标文案：已读/总数；总数未知时退化为「N 本」。 */
+    val countLabel: String get() = if (total > count) "$count/$total" else "$count 本"
+}
+
+/**
+ * 1.9.13：统计某章节所在文件夹内「可读书」的本数（目录一层），用于聚合角标 x。
+ * 按来源分派：本地 listFiles / WebDAV PROPFIND / SMB list / 115 listBlocking。
+ * 只数文件、不数子目录；扩展名口径与文件库「可打开的书」一致（归档/epub/pdf/mobi/图片散图页除外——
+ * 散图目录一整本算 1 本，用目录自身何时被当成一本由历史决定，这里按「顶层条目数」计）。
+ *
+ * 内存 TTL 缓存：书架重组频繁，命中缓存零网络；失败也缓存短 TTL，避免离线时反复重试风暴。
+ */
+private val folderBookCountCache = object : LinkedHashMap<String, Pair<Long, Int>>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, Int>>) = size > 256
+}
+
+private suspend fun countFolderBooks(chapterUrl: String, folder: String): Int {
+    val now = System.currentTimeMillis()
+    val cached = synchronized(folderBookCountCache) { folderBookCountCache[folder] }
+    if (cached != null && now - cached.first < FOLDER_COUNT_TTL_MS) return cached.second
+    val count = withContext(Dispatchers.IO) {
+        runCatching {
+            when {
+                chapterUrl.startsWith("webdav:") -> {
+                    val conn = WebDavConnectionStore.match(chapterUrl) ?: return@runCatching 0
+                    val dirUrl = WebDavConnectionStore.extractFullUrl(chapterUrl).substringBeforeLast('/')
+                        .let { if (it.endsWith('/')) it else "$it/" }
+                    WebDavPropfind.list(conn, dirUrl).count { it.isArchive || it.isImage }
+                }
+                chapterUrl.startsWith("smb://") -> {
+                    val target = SmbConnectionStore.resolve(chapterUrl) ?: return@runCatching 0
+                    val dirRel = target.relPath.substringBeforeLast('/')
+                    SmbBrowse.list(target.conn, target.password, dirRel).count { it.isArchive || it.isImage }
+                }
+                chapterUrl.startsWith("115://") -> {
+                    val ref = Cloud115ConnectionStore.parseChapterUrl(chapterUrl) ?: return@runCatching 0
+                    val conn = Cloud115ConnectionStore.match(chapterUrl) ?: return@runCatching 0
+                    Cloud115Api.listBlocking(conn.id, ref.parentCid).entries.count { !it.isDir && it.isArchive }
+                }
+                else -> {
+                    val dir = resolveLocalFile(folder) ?: return@runCatching 0
+                    dir.listFiles().orEmpty().count { f ->
+                        val name = f.name.orEmpty()
+                        if (name.startsWith(".")) false
+                        else if (f.isDirectory) true
+                        else {
+                            val ext = name.substringAfterLast('.', "").lowercase()
+                            Archive.isSupported(f) || ext == "epub" || ext == "pdf" ||
+                                ext in tachiyomi.source.local.io.Format.MOBI_EXTENSIONS ||
+                                ImageUtil.isImage(name)
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(0)
+    }
+    synchronized(folderBookCountCache) {
+        folderBookCountCache[folder] = now to count
+    }
+    return count
+}
+
+private const val FOLDER_COUNT_TTL_MS = 5 * 60 * 1000L
 
 /**
  * 判断一个本地目录是否直接含有子文件夹（远程 URL 解析不到本地文件 → 返回 null，交给历史推断）。
@@ -182,25 +253,35 @@ private fun localFolderHasChildDirs(folder: String): Boolean? {
  * [allFolders] 用全部藏书的 folder（不受搜索/筛选影响）推断远程目录是否有更深一层读过书。
  * 返回的 [ShelfFolderAggregate] 里成员会被调用方从单本列表移除。
  */
-private fun buildFolderAggregates(
+private suspend fun buildFolderAggregates(
     visible: List<ShelfBook>,
     allFolders: Set<String>,
-): List<ShelfFolderAggregate> {
+): List<ShelfFolderAggregate> = withContext(Dispatchers.IO) {
     val grouped = visible.groupBy { it.folder }
-    return grouped.mapNotNull { (folder, members) ->
+    val candidates = grouped.mapNotNull { (folder, members) ->
         if (folder.isBlank() || members.size < 2) return@mapNotNull null
         // 叶子判定：本地目录真实扫描优先；远程用「历史里是否有更深一层的 folder」推断。
         val hasChildren = localFolderHasChildDirs(folder)
             ?: allFolders.any { it != folder && it.startsWith(folder.trimEnd('/') + "/") }
         if (hasChildren) return@mapNotNull null
         val latest = members.maxByOrNull { it.rep.readAt?.time ?: 0L } ?: return@mapNotNull null
-        ShelfFolderAggregate(
-            folder = folder,
-            name = folder.trimEnd('/').substringAfterLast('/').ifBlank { folder },
-            cover = latest.coverModel,
-            count = members.size,
-            latest = latest,
-        )
+        Triple(folder, members, latest)
+    }
+    // 1.9.13：并行统计每个文件夹的总本数（远程走网络）——单次进入书架不串行等待。
+    coroutineScope {
+        candidates.map { (folder, members, latest) ->
+            async(Dispatchers.IO) {
+                val total = countFolderBooks(latest.chapterUrl, folder)
+                ShelfFolderAggregate(
+                    folder = folder,
+                    name = folder.trimEnd('/').substringAfterLast('/').ifBlank { folder },
+                    cover = latest.coverModel,
+                    count = members.size,
+                    total = total,
+                    latest = latest,
+                )
+            }
+        }.awaitAll()
     }
 }
 
@@ -217,6 +298,12 @@ private fun ShelfBook.isFinished(): Boolean =
 
 private fun ShelfBook.progress(): Float =
     if (totalPages > 0) ((rep.lastPageRead + 1).toFloat() / totalPages).coerceIn(0f, 1f) else 0f
+
+/** 1.9.13：聚合卡片封面书（正在读的那本）的当前页码，与普通书卡片同口径。 */
+private fun ShelfBook.pageLabel(): String =
+    if (totalPages > 0) "${rep.lastPageRead + 1}/${totalPages} 页"
+    else if (rep.lastPageRead > 0) "已读第 ${rep.lastPageRead + 1} 页"
+    else rep.chapterName
 
 /** 从历史聚合出书架条目。只读历史，不写任何源文件。 */
 @Composable
@@ -393,7 +480,7 @@ internal fun AllBooksTab(
     // 空态文案要等聚合结果算完再判断，故 aggregates 需在 IO 派生并纳入 dataReady。
     val allFolders = remember(books) { books.map { it.folder }.filter { it.isNotBlank() }.toSet() }
     val aggregates by produceState(emptyList<ShelfFolderAggregate>(), visible, allFolders) {
-        value = withContext(Dispatchers.IO) { buildFolderAggregates(visible, allFolders) }
+        value = buildFolderAggregates(visible, allFolders)
     }
     val aggregatedUrls = remember(aggregates) {
         aggregates.flatMap { a -> visible.filter { it.folder == a.folder }.map { it.chapterUrl } }.toSet()
@@ -991,7 +1078,7 @@ private fun ShelfAggregateCard(
                         tint = MaterialTheme.colorScheme.onPrimary,
                     )
                     Text(
-                        "${agg.count} 本",
+                        agg.countLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
@@ -1001,7 +1088,7 @@ private fun ShelfAggregateCard(
         }
         Spacer(Modifier.height(6.dp))
         Text(agg.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("文件夹 · 最新：${agg.latest.rep.chapterName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(agg.latest.pageLabel(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1020,7 +1107,7 @@ private fun ShelfAggregateRow(
         Column(Modifier.weight(1f)) {
             Text(agg.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                "文件夹 · ${agg.count} 本 · 最新：${agg.latest.rep.chapterName}",
+                "${agg.countLabel} · ${agg.latest.pageLabel()}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

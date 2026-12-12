@@ -1,5 +1,10 @@
 # Komiho Changelog
 
+## v1.9.13 (2026-12-12)
+
+- Improved shelf folder aggregate cards: badge now shows "read/total" (e.g. 2/8) instead of "N books"; total is counted per source (local/WebDAV/SMB/115, cached)
+- Improved shelf folder aggregate cards: the line under the folder name now shows the current reading page of the cover book (the one last read) instead of "Folder"
+
 ## v1.9.12 (2026-12-11)
 
 - Fixed WebDAV PDF covers no longer download the whole file: now only the first page's embedded image is fetched via HTTP Range; covers are skipped (never fully downloaded) for vector/encrypted PDFs

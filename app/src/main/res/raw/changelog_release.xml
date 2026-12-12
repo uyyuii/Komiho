@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.13" changeDate="December 12,2026">
+        <changelogtext>[b]Komiho 1.9.13[/b]</changelogtext>
+        <changelogtext>[b]优化[/b] 书架文件夹聚合卡片角标由「N 本」改为「已读/总本数」（如 2/8），总数按来源统计目录内可读书（本地/WebDAV/SMB/115）</changelogtext>
+        <changelogtext>[b]优化[/b] 书架文件夹聚合卡片书名下方改为显示封面书（最近阅读那本）的当前页数，不再显示「文件夹」</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.12" changeDate="December 11,2026">
         <changelogtext>[b]Komiho 1.9.12[/b]</changelogtext>
         <changelogtext>[b]修复[/b] WebDAV 里的 PDF 封面不再整本下载：改为按 Range 只读取首页内嵌图片生成封面，矢量/加密等抽不出时放弃封面</changelogtext>

@@ -89,10 +89,11 @@ internal fun NewShelfTab(
     onOpenLocation: (String) -> Unit,
     onOpenFolder: (String) -> Unit,
     onAddFolder: (Long) -> Unit,
+    onOpenTreeBook: (app.mihonsy.komga.data.ShelfTreeBook) -> Unit,
 ) {
-    // 1.9.7：只有一个书架，「全部/未读完/已读完/全部来源」下面就是书架本身。
-    // 去掉顶部多余的「书架」卡片条与独立详情页，直接进入全部藏书。
-    AllBooksTab(
+    // 1.9.14：书架改造成「来源根卡片 → 多级目录树」，数据来自 ShelfTreeRepository。
+    // 文件 tab 与书架树分工保留：文件 tab 仍是原位文件浏览，书架树只陈列来源目录里的书。
+    ShelfTreeTab(
         refreshTick = refreshTick,
         searchOpen = searchOpen,
         onCloseSearch = onCloseSearch,
@@ -100,7 +101,7 @@ internal fun NewShelfTab(
         onOpenReader = onOpenReader,
         onOpenLocation = onOpenLocation,
         onOpenFolder = onOpenFolder,
-        modifier = Modifier.fillMaxSize(),
+        onOpenTreeBook = onOpenTreeBook,
     )
 }
 

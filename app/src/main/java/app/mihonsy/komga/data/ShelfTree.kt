@@ -1,0 +1,785 @@
+package app.mihonsy.komga.data
+
+import android.content.Context
+import app.mihonsy.komga.data.cloud115.Cloud115Api
+import app.mihonsy.komga.data.cloud115.Cloud115ConnectionStore
+import app.mihonsy.komga.data.cloud115.Cloud115Entry
+import app.mihonsy.komga.data.smb.SmbBrowse
+import app.mihonsy.komga.data.smb.SmbConnectionStore
+import app.mihonsy.komga.data.webdav.ChapterPageCountMemo
+import app.mihonsy.komga.data.webdav.WebDavConnectionStore
+import app.mihonsy.komga.data.webdav.WebDavCredentialCrypto
+import app.mihonsy.komga.data.webdav.WebDavPropfind
+import app.mihonsy.komga.ui.countChapterPages
+import app.mihonsy.komga.ui.resolveLocalFile
+import com.hippo.unifile.UniFile
+import eu.kanade.tachiyomi.data.coil.LocalCoverData
+import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import tachiyomi.core.common.util.system.ImageUtil
+import tachiyomi.domain.chapter.repository.ChapterRepository
+import tachiyomi.domain.history.model.LocalHistoryItem
+import tachiyomi.domain.history.repository.HistoryRepository
+import tachiyomi.source.local.LocalSource
+import tachiyomi.source.local.io.LocalSourceFileSystem
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import java.io.File
+
+/** 书架目录树里的来源类型（每个来源 = 首页一张大文件夹卡片）。 */
+enum class ShelfSourceKind(val label: String) {
+    LOCAL("本地"),
+    WEBDAV("WebDAV"),
+    SMB("SMB"),
+    CLOUD115("115"),
+}
+
+/** 书架首页的一个「来源根」。 */
+data class ShelfSourceInfo(
+    /** 稳定键：local / webdav:<connId> / smb:<connId> / 115:<connId>。 */
+    val key: String,
+    val kind: ShelfSourceKind,
+    val title: String,
+    val subtitle: String,
+    /** 根目录定位器：本地真实路径 / WebDAV baseUrl / SMB 起始 relPath / 115 rootCid。 */
+    val rootLocator: String,
+    val connId: String = "",
+    /** 115 章节 URL 用的账号级 ownerId（其它来源为空）。 */
+    val urlOwnerId: String = "",
+)
+
+/** 目录里的一个子文件夹（含历史叠加出的已读统计与封面）。 */
+data class ShelfTreeFolder(
+    val sourceKey: String,
+    val locator: String,
+    val name: String,
+    val coverModel: Any? = null,
+    val readCount: Int = 0,
+    /** 仅当该文件夹的目录列表之前被访问过（有缓存）时才有值，不预取。 */
+    val totalCount: Int? = null,
+    val lastReadAt: Long = 0L,
+    val addedAt: Long = 0L,
+    val latestBookName: String? = null,
+    val latestPageLabel: String? = null,
+) {
+    val statsLabel: String?
+        get() = when {
+            totalCount != null && totalCount > 0 && readCount in 1..totalCount -> "$readCount/$totalCount"
+            totalCount != null && totalCount > 0 -> "$totalCount 本"
+            readCount > 0 -> "已读 $readCount 本"
+            else -> null
+        }
+
+    /** 网格卡片副标题：优先正在读那本的当前页码，其次最近书名/数量，最后「文件夹」。 */
+    val subtitle: String
+        get() = latestPageLabel ?: latestBookName ?: statsLabel ?: "文件夹"
+
+    /** 列表行副标题：数量 + 页码一起显示。 */
+    val listSubtitle: String
+        get() = listOfNotNull(statsLabel, latestPageLabel ?: latestBookName).joinToString(" · ").ifBlank { "文件夹" }
+}
+
+/** 目录里的一个可读条目（归档/epub/pdf/mobi，或散图目录聚合出的一本）。 */
+data class ShelfTreeBook(
+    val sourceKey: String,
+    /** 历史/章节使用的规范 chapterUrl（与打开函数写入的一致）。 */
+    val chapterUrl: String,
+    val name: String,
+    val size: Long = 0L,
+    val mtime: Long = 0L,
+    val addedAt: Long = 0L,
+    /** 散图目录聚合条目。 */
+    val isImageBundle: Boolean = false,
+    val imageCount: Int = 0,
+    /** 打开用的原始定位器（图片聚合时取第一张图的 locator）。 */
+    val openLocator: String = "",
+    /** 最近的阅读历史（未读过为 null）。 */
+    val history: LocalHistoryItem? = null,
+    val allHistory: List<LocalHistoryItem> = emptyList(),
+    val totalPages: Int = 0,
+    val lastPageRead: Int = 0,
+    val readAt: Long = 0L,
+    val mangaTitle: String = "",
+    val group: String = "",
+    val finished: Boolean = false,
+    val available: Boolean = true,
+    val coverModel: Any? = null,
+    val parentName: String = "",
+    val cloudEntry: Cloud115Entry? = null,
+)
+
+data class ShelfDirContent(
+    val folders: List<ShelfTreeFolder> = emptyList(),
+    val books: List<ShelfTreeBook> = emptyList(),
+)
+
+data class ShelfBookOverlay(
+    val chapterUrl: String,
+    val rep: LocalHistoryItem,
+    val all: List<LocalHistoryItem>,
+    val totalPages: Int,
+    val readAt: Long,
+    val addedAt: Long,
+    val finished: Boolean,
+)
+
+data class ShelfFolderReadStats(
+    val readCount: Int,
+    val lastReadAt: Long,
+    val latest: ShelfBookOverlay?,
+)
+
+data class ShelfSourceReadStats(
+    val readCount: Int,
+    val lastReadAt: Long,
+    val lastAddedAt: Long,
+    val latest: ShelfBookOverlay?,
+)
+
+internal data class ShelfOverlayEntry(
+    val overlay: ShelfBookOverlay,
+    val sourceKey: String,
+    val webDavFullUrl: String?,
+    val smbRelPath: String?,
+    val cloudParentCid: String?,
+)
+
+/** 历史叠加索引：按章节 URL 与各来源目录前缀查阅读状态/最近阅读。 */
+class ShelfOverlayIndex internal constructor(private val allEntries: List<ShelfOverlayEntry>) {
+    private val byUrl: Map<String, ShelfOverlayEntry> = allEntries.associateBy { it.overlay.chapterUrl }
+
+    val lastRead: ShelfBookOverlay? = allEntries
+        .filter { it.overlay.readAt > 0L }
+        .maxByOrNull { it.overlay.readAt }
+        ?.overlay
+
+    fun entryFor(url: String): ShelfOverlayEntry? = byUrl[url]
+
+    fun overlayFor(url: String): ShelfBookOverlay? = byUrl[url]?.overlay
+
+    fun sourceStats(source: ShelfSourceInfo): ShelfSourceReadStats {
+        val list = allEntries.filter { it.sourceKey == source.key }
+        if (list.isEmpty()) return ShelfSourceReadStats(0, 0L, 0L, null)
+        val latest = list.filter { it.overlay.readAt > 0L }.maxByOrNull { it.overlay.readAt }?.overlay
+        return ShelfSourceReadStats(
+            readCount = list.size,
+            lastReadAt = list.maxOfOrNull { it.overlay.readAt } ?: 0L,
+            lastAddedAt = list.maxOfOrNull { it.overlay.addedAt } ?: 0L,
+            latest = latest,
+        )
+    }
+
+    fun folderStats(source: ShelfSourceInfo, locator: String): ShelfFolderReadStats {
+        val matched = allEntries.filter { matchesFolder(it, source, locator) }
+        if (matched.isEmpty()) return ShelfFolderReadStats(0, 0L, null)
+        val latest = matched.filter { it.overlay.readAt > 0L }.maxByOrNull { it.overlay.readAt }?.overlay
+            ?: matched.maxByOrNull { it.overlay.addedAt }?.overlay?.takeIf { it.readAt > 0L }
+        return ShelfFolderReadStats(
+            readCount = matched.size,
+            lastReadAt = matched.maxOfOrNull { it.overlay.readAt } ?: 0L,
+            latest = latest,
+        )
+    }
+
+    private fun matchesFolder(e: ShelfOverlayEntry, source: ShelfSourceInfo, locator: String): Boolean {
+        if (e.sourceKey != source.key) return false
+        return when (source.kind) {
+            ShelfSourceKind.LOCAL -> {
+                val p = locator.trimEnd('/')
+                p.isEmpty() || e.overlay.chapterUrl == p || e.overlay.chapterUrl.startsWith("$p/")
+            }
+            ShelfSourceKind.WEBDAV -> {
+                val full = e.webDavFullUrl?.trimEnd('/') ?: return false
+                val p = locator.trimEnd('/')
+                p.isEmpty() || full == p || full.startsWith("$p/")
+            }
+            ShelfSourceKind.SMB -> {
+                val rel = e.smbRelPath?.trim('/') ?: return false
+                val p = locator.trim('/')
+                p.isEmpty() || rel == p || rel.startsWith("$p/")
+            }
+            ShelfSourceKind.CLOUD115 -> {
+                // 115 章节 URL 只带直接父目录 cid，按直接父目录统计已读。
+                val p = locator.ifBlank { source.rootLocator }
+                e.cloudParentCid == p
+            }
+        }
+    }
+
+    companion object {
+        val EMPTY = ShelfOverlayIndex(emptyList())
+    }
+}
+
+/** 排序规格：复用既有 ShelfSort（最近阅读/添加时间/文件名称/进度）+ 方向。 */
+data class ShelfSortSpec(val key: ShelfSort, val descending: Boolean)
+
+fun sortShelfFolders(list: List<ShelfTreeFolder>, spec: ShelfSortSpec): List<ShelfTreeFolder> {
+    val nameCmp = Comparator<ShelfTreeFolder> { a, b -> a.name.compareToCaseInsensitiveNaturalOrder(b.name) }
+    val primary: Comparator<ShelfTreeFolder> = when (spec.key) {
+        ShelfSort.LAST_READ -> Comparator { a, b ->
+            if (spec.descending) b.lastReadAt.compareTo(a.lastReadAt) else a.lastReadAt.compareTo(b.lastReadAt)
+        }
+        ShelfSort.ADDED -> Comparator { a, b ->
+            if (spec.descending) b.addedAt.compareTo(a.addedAt) else a.addedAt.compareTo(b.addedAt)
+        }
+        ShelfSort.NAME -> Comparator { a, b ->
+            if (spec.descending) {
+                b.name.compareToCaseInsensitiveNaturalOrder(a.name)
+            } else {
+                a.name.compareToCaseInsensitiveNaturalOrder(b.name)
+            }
+        }
+        ShelfSort.PROGRESS -> Comparator { a, b ->
+            val pa = if ((a.totalCount ?: 0) > 0) a.readCount.toFloat() / (a.totalCount ?: 1) else 0f
+            val pb = if ((b.totalCount ?: 0) > 0) b.readCount.toFloat() / (b.totalCount ?: 1) else 0f
+            if (spec.descending) pb.compareTo(pa) else pa.compareTo(pb)
+        }
+    }
+    return list.sortedWith { a, b ->
+        val c = primary.compare(a, b)
+        if (c != 0) c else nameCmp.compare(a, b)
+    }
+}
+
+fun sortShelfBooks(list: List<ShelfTreeBook>, spec: ShelfSortSpec): List<ShelfTreeBook> {
+    val nameCmp = Comparator<ShelfTreeBook> { a, b -> a.name.compareToCaseInsensitiveNaturalOrder(b.name) }
+    val primary: Comparator<ShelfTreeBook> = when (spec.key) {
+        ShelfSort.LAST_READ -> Comparator { a, b ->
+            if (spec.descending) b.readAt.compareTo(a.readAt) else a.readAt.compareTo(b.readAt)
+        }
+        ShelfSort.ADDED -> Comparator { a, b ->
+            if (spec.descending) b.addedAt.compareTo(a.addedAt) else a.addedAt.compareTo(b.addedAt)
+        }
+        ShelfSort.NAME -> Comparator { a, b ->
+            if (spec.descending) {
+                b.name.compareToCaseInsensitiveNaturalOrder(a.name)
+            } else {
+                a.name.compareToCaseInsensitiveNaturalOrder(b.name)
+            }
+        }
+        ShelfSort.PROGRESS -> Comparator { a, b ->
+            val pa = if (a.totalPages > 0) (a.lastPageRead + 1).toFloat() / a.totalPages else 0f
+            val pb = if (b.totalPages > 0) (b.lastPageRead + 1).toFloat() / b.totalPages else 0f
+            if (spec.descending) pb.compareTo(pa) else pa.compareTo(pb)
+        }
+    }
+    return list.sortedWith { a, b ->
+        val c = primary.compare(a, b)
+        if (c != 0) c else nameCmp.compare(a, b)
+    }
+}
+
+fun shelfPageLabel(lastPageRead: Long, totalPages: Int): String? =
+    if (totalPages > 0) "${lastPageRead + 1}/$totalPages 页"
+    else if (lastPageRead > 0) "已读第 ${lastPageRead + 1} 页"
+    else null
+
+private val LOCAL_BOOK_EXTS = setOf(
+    "zip", "cbz", "rar", "cbr", "7z", "cb7", "tar", "cbt", "epub", "pdf", "mobi", "azw3", "azw",
+)
+
+/**
+ * 书架目录树数据层：统一四类来源的逐层目录适配 + 一层缓存 + 历史叠加 + 文件夹键计算。
+ *
+ * 读取口径：只列当前层（Depth-1 / 115 分页直读），绝不递归扫描；文件夹本数/封面只用
+ * 已有历史与已访问过的目录缓存，不做任何预取或整本下载。
+ */
+object ShelfTreeRepository {
+
+    suspend fun loadSources(): List<ShelfSourceInfo> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<ShelfSourceInfo>()
+        val fs = Injekt.get<LocalSourceFileSystem>()
+        val base = runCatching { fs.getBaseDirectory() }.getOrNull()
+        val baseReal = base?.let { runCatching { fs.realPathOf(it) }.getOrNull() }?.takeIf { it.isNotBlank() }
+            ?: base?.uri?.path?.takeIf { it.isNotBlank() }
+        val localTitle = base?.name?.takeIf { it.isNotBlank() && it != "0" } ?: "本地存储"
+        out += ShelfSourceInfo(
+            key = "local",
+            kind = ShelfSourceKind.LOCAL,
+            title = localTitle,
+            subtitle = baseReal ?: if (base == null) "未选择本地目录" else "",
+            rootLocator = baseReal.orEmpty(),
+            connId = "local",
+        )
+        WebDavConnectionStore.all().forEach { c ->
+            val host = runCatching { java.net.URI(c.baseUrl).host }.getOrNull().orEmpty()
+            val title = c.name.ifBlank { host.ifBlank { "WebDAV" } }
+            out += ShelfSourceInfo(
+                key = "webdav:${c.id}",
+                kind = ShelfSourceKind.WEBDAV,
+                title = title,
+                subtitle = c.baseUrl,
+                rootLocator = c.baseUrl.trimEnd('/'),
+                connId = c.id,
+            )
+        }
+        SmbConnectionStore.all().forEach { c ->
+            out += ShelfSourceInfo(
+                key = "smb:${c.id}",
+                kind = ShelfSourceKind.SMB,
+                title = c.displayName(),
+                subtitle = c.location(),
+                rootLocator = c.path.trim('/'),
+                connId = c.id,
+            )
+        }
+        Cloud115ConnectionStore.all().forEach { c ->
+            out += ShelfSourceInfo(
+                key = "115:${c.id}",
+                kind = ShelfSourceKind.CLOUD115,
+                title = c.displayName(),
+                subtitle = "115 网盘",
+                rootLocator = c.rootCid.ifBlank { "0" },
+                connId = c.id,
+                urlOwnerId = c.urlOwnerId(),
+            )
+        }
+        out
+    }
+
+    suspend fun loadOverlay(context: Context): ShelfOverlayIndex = withContext(Dispatchers.IO) {
+        val history = runCatching {
+            Injekt.get<HistoryRepository>().getHistoryBySourceDetailed(LocalSource.ID).first()
+        }.getOrDefault(emptyList())
+        if (history.isEmpty()) return@withContext ShelfOverlayIndex.EMPTY
+        val groups = history.groupBy { it.chapterUrl }
+        ShelfPreferences.ensureAdded(groups.keys)
+        val chapterRepo = Injekt.get<ChapterRepository>()
+        val webDavConns = runCatching { WebDavConnectionStore.all() }.getOrDefault(emptyList())
+        val smbConns = runCatching { SmbConnectionStore.all() }.getOrDefault(emptyList())
+        val c115Conns = runCatching { Cloud115ConnectionStore.all() }.getOrDefault(emptyList())
+        val entries = groups.mapNotNull { (url, recs) ->
+            val rep = recs.maxByOrNull { it.readAt?.time ?: 0L } ?: return@mapNotNull null
+            val isLocal = !url.startsWith("webdav:") && !url.startsWith("smb://") && !url.startsWith("115://")
+            val file = if (isLocal) resolveLocalFile(url) else null
+            val pages = if (isLocal) {
+                file?.let { countChapterPages(context, url, it) }?.takeIf { it > 0 }
+                    ?: ChapterPageCountMemo.get(url).takeIf { it > 0 }
+                    ?: chapterRepo.getChapterById(rep.chapterId)?.totalPages?.takeIf { it > 0 }
+                    ?: 0
+            } else {
+                ChapterPageCountMemo.get(url).takeIf { it > 0 }
+                    ?: chapterRepo.getChapterById(rep.chapterId)?.totalPages?.takeIf { it > 0 }
+                    ?: 0
+            }
+            val readAt = rep.readAt?.time ?: 0L
+            val added = ShelfPreferences.addedAt(url).takeIf { it > 0 } ?: rep.dateUpload
+            val finished = ShelfPreferences.isFinished(url) || (pages > 0 && rep.lastPageRead + 1 >= pages)
+            val ov = ShelfBookOverlay(
+                chapterUrl = url,
+                rep = rep,
+                all = recs.sortedByDescending { it.readAt?.time ?: 0L },
+                totalPages = pages,
+                readAt = readAt,
+                addedAt = added,
+                finished = finished,
+            )
+            var sourceKey = "local"
+            var fullUrl: String? = null
+            var smbRel: String? = null
+            var cloudParent: String? = null
+            when {
+                url.startsWith("webdav:") -> {
+                    val conn = runCatching { WebDavConnectionStore.matchIn(webDavConns, url) }.getOrNull()
+                    sourceKey = "webdav:${conn?.id.orEmpty()}"
+                    fullUrl = runCatching { WebDavConnectionStore.extractFullUrl(url) }.getOrNull()
+                }
+                url.startsWith(SmbConnectionStore.CONN_URL_PREFIX) -> {
+                    val conn = runCatching { SmbConnectionStore.matchIn(smbConns, url) }.getOrNull()
+                    sourceKey = "smb:${conn?.id ?: SmbConnectionStore.extractConnId(url)}"
+                    smbRel = SmbConnectionStore.extractRelPath(url)
+                }
+                url.startsWith(Cloud115ConnectionStore.CONN_URL_PREFIX) -> {
+                    val parsed = runCatching { Cloud115ConnectionStore.parseChapterUrl(url) }.getOrNull()
+                    val conn = runCatching { Cloud115ConnectionStore.matchIn(c115Conns, url) }.getOrNull()
+                    sourceKey = "115:${conn?.id.orEmpty()}"
+                    cloudParent = parsed?.parentCid
+                }
+            }
+            ShelfOverlayEntry(ov, sourceKey, fullUrl, smbRel, cloudParent)
+        }
+        ShelfOverlayIndex(entries)
+    }
+
+    /** 仅从缓存解析（不触网）；无缓存返回 null。 */
+    fun peekCachedDirectory(
+        context: Context,
+        source: ShelfSourceInfo,
+        locator: String,
+        overlay: ShelfOverlayIndex,
+    ): ShelfDirContent? {
+        val raw = ShelfTreeCache.peek(context, ShelfTreeCache.key(source.key, locator)) ?: return null
+        return runCatching { resolveDirectory(context, source, locator, raw, overlay) }.getOrNull()
+    }
+
+    /** 用已有原始条目重新解析（封面刷新等场景，不触网）。 */
+    fun resolveCachedEntries(
+        context: Context,
+        source: ShelfSourceInfo,
+        locator: String,
+        raw: List<ShelfRawEntry>,
+        overlay: ShelfOverlayIndex,
+    ): ShelfDirContent = resolveDirectory(context, source, locator, raw, overlay)
+
+    /** 从来源列当前层并写缓存，然后叠加历史与已有封面缓存。失败抛异常。 */
+    suspend fun refreshDirectory(
+        context: Context,
+        source: ShelfSourceInfo,
+        locator: String,
+        overlay: ShelfOverlayIndex,
+    ): ShelfDirContent {
+        val raw = listRawEntries(source, locator)
+        ShelfTreeCache.put(context, ShelfTreeCache.key(source.key, locator), raw)
+        return withContext(Dispatchers.Default) { resolveDirectory(context, source, locator, raw, overlay) }
+    }
+
+    private suspend fun listRawEntries(source: ShelfSourceInfo, locator: String): List<ShelfRawEntry> =
+        withContext(Dispatchers.IO) {
+            when (source.kind) {
+                ShelfSourceKind.LOCAL -> listLocal(source, locator)
+                ShelfSourceKind.WEBDAV -> {
+                    val conn = WebDavConnectionStore.all().firstOrNull { it.id == source.connId }
+                        ?: error("WebDAV 连接不存在")
+                    val dirUrl = locator.ifBlank { conn.baseUrl }
+                    WebDavPropfind.list(conn, dirUrl).map { e ->
+                        ShelfRawEntry(
+                            name = e.name,
+                            isDir = e.isDir,
+                            locator = e.url,
+                            size = e.size,
+                            mtime = e.lastModified,
+                            isArchive = e.isArchive,
+                            isImage = e.isImage,
+                        )
+                    }
+                }
+                ShelfSourceKind.SMB -> {
+                    val conn = SmbConnectionStore.all().firstOrNull { it.id == source.connId }
+                        ?: error("SMB 连接不存在")
+                    val password = WebDavCredentialCrypto.decryptStored(conn.passEnc)
+                    SmbBrowse.list(conn, password, locator).map { e ->
+                        ShelfRawEntry(
+                            name = e.name,
+                            isDir = e.isDir,
+                            locator = e.path,
+                            size = e.size,
+                            mtime = e.lastModified,
+                            isArchive = e.isArchive,
+                            isImage = e.isImage,
+                        )
+                    }
+                }
+                ShelfSourceKind.CLOUD115 -> {
+                    val conn = Cloud115ConnectionStore.all().firstOrNull { it.id == source.connId }
+                        ?: error("115 连接不存在")
+                    Cloud115Api.listBlocking(conn.id, locator.ifBlank { conn.rootCid }).entries.map { e ->
+                        ShelfRawEntry(
+                            name = e.name,
+                            isDir = e.isDir,
+                            locator = if (e.isDir) e.fid else e.pickCode,
+                            size = e.size,
+                            mtime = e.lastModified,
+                            isArchive = e.isArchive,
+                            isImage = false,
+                            parentCid = e.parentCid.ifBlank { locator },
+                            sha1 = e.sha1,
+                        )
+                    }
+                }
+            }
+        }
+
+    private fun listLocal(source: ShelfSourceInfo, locator: String): List<ShelfRawEntry> {
+        val fs = Injekt.get<LocalSourceFileSystem>()
+        val base = fs.getBaseDirectory() ?: error("未设置本地目录")
+        val dir = if (locator.isBlank() || locator == source.rootLocator) {
+            base
+        } else {
+            fs.resolveUnderBase(locator)
+                ?: runCatching {
+                    File(locator).takeIf { it.isDirectory }?.let { UniFile.fromFile(it) }
+                }.getOrNull()
+                ?: error("目录不可访问")
+        }
+        val rootPath = source.rootLocator.ifBlank {
+            runCatching { fs.realPathOf(base) }.getOrNull().orEmpty()
+        }
+        val out = mutableListOf<ShelfRawEntry>()
+        dir.listFiles()?.forEach { f ->
+            val name = f.name ?: return@forEach
+            if (name.startsWith(".")) return@forEach
+            val isDir = f.isDirectory
+            val abs = runCatching { fs.realPathOf(f) }.getOrNull() ?: run {
+                val parent = locator.ifBlank { rootPath }
+                if (parent.isBlank()) return@forEach
+                if (parent.endsWith("/")) parent + name else "$parent/$name"
+            }
+            val ext = name.substringAfterLast('.', "").lowercase()
+            val isBook = !isDir && ext in LOCAL_BOOK_EXTS
+            val isImage = !isDir && ImageUtil.isImage(name)
+            val size = if (isDir) 0L else runCatching { f.length() ?: 0L }.getOrDefault(0L)
+            val mtime = runCatching { f.lastModified() ?: 0L }.getOrDefault(0L)
+            out += ShelfRawEntry(
+                name = name,
+                isDir = isDir,
+                locator = abs,
+                size = size,
+                mtime = mtime,
+                isArchive = isBook,
+                isImage = isImage,
+            )
+        }
+        return out
+    }
+
+    private fun resolveDirectory(
+        context: Context,
+        source: ShelfSourceInfo,
+        locator: String,
+        raw: List<ShelfRawEntry>,
+        overlay: ShelfOverlayIndex,
+    ): ShelfDirContent {
+        val parentName = dirDisplayName(source, locator)
+        val folders = raw.filter { it.isDir }.map { e ->
+            val stats = overlay.folderStats(source, e.locator)
+            val childKey = ShelfTreeCache.key(source.key, e.locator)
+            val cachedKids = ShelfTreeCache.peek(context, childKey)
+            val total = cachedKids?.let { countReadableBooks(it) }
+            val childAdded = cachedKids?.maxOfOrNull { child ->
+                entryAddedAt(source, e.locator, child)
+            } ?: 0L
+            val latest = stats.latest
+            ShelfTreeFolder(
+                sourceKey = source.key,
+                locator = e.locator,
+                name = e.name,
+                coverModel = latest?.let { coverModelForOverlay(context, it) },
+                readCount = stats.readCount,
+                totalCount = total,
+                lastReadAt = stats.lastReadAt,
+                addedAt = maxOf(e.mtime, childAdded),
+                latestBookName = latest?.rep?.chapterName?.takeIf { it.isNotBlank() },
+                latestPageLabel = latest?.let { shelfPageLabel(it.rep.lastPageRead, it.totalPages) },
+            )
+        }
+        val books = mutableListOf<ShelfTreeBook>()
+        raw.asSequence().filter { !it.isDir && it.isArchive }.forEach { e ->
+            val book = buildTreeBook(context, source, locator, e, overlay, parentName) ?: return@forEach
+            if (!ShelfPreferences.isHidden(book.chapterUrl)) books += book
+        }
+        if (source.kind != ShelfSourceKind.CLOUD115) {
+            val images = raw.filter { !it.isDir && it.isImage }
+            if (images.isNotEmpty()) {
+                val bundle = buildImageBundle(context, source, locator, images, overlay, parentName)
+                if (bundle != null && !ShelfPreferences.isHidden(bundle.chapterUrl)) books += bundle
+            }
+        }
+        return ShelfDirContent(folders = folders, books = books)
+    }
+
+    private fun buildTreeBook(
+        context: Context,
+        source: ShelfSourceInfo,
+        parentLocator: String,
+        e: ShelfRawEntry,
+        overlay: ShelfOverlayIndex,
+        parentName: String,
+    ): ShelfTreeBook? {
+        val url: String = when (source.kind) {
+            ShelfSourceKind.LOCAL -> e.locator
+            ShelfSourceKind.WEBDAV -> WebDavConnectionStore.toChapterUrl(source.connId, e.locator)
+            ShelfSourceKind.SMB -> SmbConnectionStore.toChapterUrl(source.connId, e.locator)
+            ShelfSourceKind.CLOUD115 -> Cloud115ConnectionStore.toChapterUrl(
+                ownerId = source.urlOwnerId,
+                parentCid = e.parentCid.ifBlank { parentLocator },
+                pickCode = e.locator,
+                fileName = e.name,
+            )
+        }
+        if (url.isBlank()) return null
+        val ov = overlay.overlayFor(url)
+        val localFile = if (source.kind == ShelfSourceKind.LOCAL) resolveLocalFile(url) else null
+        val available = if (source.kind == ShelfSourceKind.LOCAL) localFile?.exists() == true else true
+        val mtime = e.mtime
+        val cover: Any? = when {
+            ov != null -> coverModelForOverlay(context, ov)
+            localFile != null -> LocalCoverData(
+                localFile,
+                runCatching { localFile.lastModified() ?: mtime }.getOrDefault(mtime),
+            )
+            else -> cachedRemoteCover(context, url)
+        }
+        val addedAt = ShelfPreferences.addedAt(url).takeIf { it > 0 } ?: mtime
+        val cloudEntry = if (source.kind == ShelfSourceKind.CLOUD115) {
+            Cloud115Entry(
+                name = e.name,
+                isDir = false,
+                fid = "",
+                parentCid = e.parentCid.ifBlank { parentLocator },
+                pickCode = e.locator,
+                size = e.size,
+                lastModified = mtime,
+                sha1 = e.sha1,
+            )
+        } else {
+            null
+        }
+        return ShelfTreeBook(
+            sourceKey = source.key,
+            chapterUrl = url,
+            name = e.name,
+            size = e.size,
+            mtime = mtime,
+            addedAt = addedAt,
+            openLocator = e.locator,
+            history = ov?.rep,
+            allHistory = ov?.all ?: emptyList(),
+            totalPages = ov?.totalPages ?: 0,
+            lastPageRead = (ov?.rep?.lastPageRead ?: 0L).toInt(),
+            readAt = ov?.readAt ?: 0L,
+            mangaTitle = parentName,
+            group = ShelfPreferences.groupFor(url),
+            finished = ov?.finished ?: false,
+            available = available,
+            coverModel = cover,
+            parentName = parentName,
+            cloudEntry = cloudEntry,
+        )
+    }
+
+    private fun buildImageBundle(
+        context: Context,
+        source: ShelfSourceInfo,
+        locator: String,
+        images: List<ShelfRawEntry>,
+        overlay: ShelfOverlayIndex,
+        parentName: String,
+    ): ShelfTreeBook? {
+        if (source.kind == ShelfSourceKind.CLOUD115) return null
+        val dirLocator = when (source.kind) {
+            ShelfSourceKind.LOCAL -> locator.ifBlank { source.rootLocator }
+            ShelfSourceKind.WEBDAV -> locator.trimEnd('/') + "/"
+            ShelfSourceKind.SMB -> locator.trim('/')
+            ShelfSourceKind.CLOUD115 -> return null
+        }
+        val chapterUrl: String = when (source.kind) {
+            ShelfSourceKind.LOCAL -> dirLocator
+            ShelfSourceKind.WEBDAV -> WebDavConnectionStore.toChapterUrl(source.connId, dirLocator)
+            ShelfSourceKind.SMB -> SmbConnectionStore.toChapterUrl(source.connId, dirLocator) + "/"
+            ShelfSourceKind.CLOUD115 -> return null
+        }
+        if (chapterUrl.isBlank()) return null
+        val sorted = images.sortedWith { a, b -> a.name.compareToCaseInsensitiveNaturalOrder(b.name) }
+        val first = sorted.first()
+        val ov = overlay.overlayFor(chapterUrl)
+        val mtime = images.maxOfOrNull { it.mtime } ?: 0L
+        val localDir = if (source.kind == ShelfSourceKind.LOCAL) resolveLocalFile(chapterUrl) else null
+        val cover: Any? = when {
+            ov != null -> coverModelForOverlay(context, ov)
+            localDir != null -> LocalCoverData(
+                localDir,
+                runCatching { localDir.lastModified() ?: mtime }.getOrDefault(mtime),
+            )
+            else -> cachedRemoteCover(context, chapterUrl)
+        }
+        val name = "散图 · ${images.size} 张"
+        val addedAt = ShelfPreferences.addedAt(chapterUrl).takeIf { it > 0 } ?: mtime
+        return ShelfTreeBook(
+            sourceKey = source.key,
+            chapterUrl = chapterUrl,
+            name = name,
+            size = images.sumOf { it.size },
+            mtime = mtime,
+            addedAt = addedAt,
+            isImageBundle = true,
+            imageCount = images.size,
+            openLocator = first.locator,
+            history = ov?.rep,
+            allHistory = ov?.all ?: emptyList(),
+            totalPages = ov?.totalPages ?: 0,
+            lastPageRead = (ov?.rep?.lastPageRead ?: 0L).toInt(),
+            readAt = ov?.readAt ?: 0L,
+            mangaTitle = parentName,
+            group = ShelfPreferences.groupFor(chapterUrl),
+            finished = ov?.finished ?: false,
+            available = if (source.kind == ShelfSourceKind.LOCAL) localDir?.exists() == true else true,
+            coverModel = cover,
+            parentName = parentName,
+        )
+    }
+
+    private fun entryAddedAt(source: ShelfSourceInfo, parentLocator: String, e: ShelfRawEntry): Long {
+        if (e.isDir) return e.mtime
+        val url = when (source.kind) {
+            ShelfSourceKind.LOCAL -> e.locator
+            ShelfSourceKind.WEBDAV -> WebDavConnectionStore.toChapterUrl(source.connId, e.locator)
+            ShelfSourceKind.SMB -> SmbConnectionStore.toChapterUrl(source.connId, e.locator)
+            ShelfSourceKind.CLOUD115 -> if (e.isArchive) {
+                Cloud115ConnectionStore.toChapterUrl(
+                    source.urlOwnerId,
+                    e.parentCid.ifBlank { parentLocator },
+                    e.locator,
+                    e.name,
+                )
+            } else {
+                return e.mtime
+            }
+        }
+        return if (e.isArchive) {
+            ShelfPreferences.addedAt(url).takeIf { it > 0 } ?: e.mtime
+        } else {
+            e.mtime
+        }
+    }
+
+    private fun countReadableBooks(entries: List<ShelfRawEntry>): Int {
+        var n = entries.count { !it.isDir && it.isArchive }
+        if (entries.any { !it.isDir && it.isImage }) n += 1
+        return n
+    }
+
+    /** 历史叠加条的封面：只读已有缓存，不触发生成；本地用 LocalCoverData。 */
+    private fun coverModelForOverlay(context: Context, ov: ShelfBookOverlay): Any? {
+        val url = ov.chapterUrl
+        return when {
+            url.startsWith("webdav:") ->
+                app.mihonsy.komga.data.webdav.WebDavCoverCache.coverCachedOnly(context, url)
+                    ?: ov.rep.thumbnailUrl?.takeIf { it.isNotBlank() }
+            url.startsWith("smb://") ->
+                app.mihonsy.komga.data.smb.SmbCoverCache.existingCoverFile(context, url)
+                    ?: ov.rep.thumbnailUrl?.takeIf { it.isNotBlank() }
+            url.startsWith("115://") ->
+                app.mihonsy.komga.data.cloud115.Cloud115CoverCache.coverCachedOnly(context, url)
+                    ?: ov.rep.thumbnailUrl?.takeIf { it.isNotBlank() }
+            else -> {
+                val file = resolveLocalFile(url)
+                if (file != null) {
+                    val mtime = runCatching { file.lastModified() ?: 0L }.getOrDefault(0L)
+                    LocalCoverData(file, mtime)
+                } else {
+                    ov.rep.thumbnailUrl?.takeIf { it.isNotBlank() }
+                }
+            }
+        }
+    }
+
+    private fun cachedRemoteCover(context: Context, url: String): Any? = when {
+        url.startsWith("webdav:") -> app.mihonsy.komga.data.webdav.WebDavCoverCache.coverCachedOnly(context, url)
+        url.startsWith("smb://") -> app.mihonsy.komga.data.smb.SmbCoverCache.existingCoverFile(context, url)
+        url.startsWith("115://") -> app.mihonsy.komga.data.cloud115.Cloud115CoverCache.coverCachedOnly(context, url)
+        else -> null
+    }
+
+    private fun dirDisplayName(source: ShelfSourceInfo, locator: String): String = when (source.kind) {
+        ShelfSourceKind.LOCAL -> locator.trimEnd('/').substringAfterLast('/').ifBlank { source.title }
+        ShelfSourceKind.WEBDAV -> {
+            val raw = locator.trimEnd('/').substringAfterLast('/')
+            runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw).ifBlank { source.title }
+        }
+        ShelfSourceKind.SMB -> locator.trim('/').substringAfterLast('/').ifBlank { source.title }
+        ShelfSourceKind.CLOUD115 -> source.title
+    }
+}

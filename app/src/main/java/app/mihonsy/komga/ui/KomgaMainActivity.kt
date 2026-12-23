@@ -1620,6 +1620,72 @@ private fun KomgaMainScreen(
                             currentTab = MainTab.Browse.ordinal
                             Toast.makeText(context, "长按要加入的文件夹，选「添加至书架（含子目录）」", Toast.LENGTH_LONG).show()
                         },
+                        // 1.9.14：书架目录树里打开「尚未读过的书」——按来源走各自既有打开入口
+                        // （本地/WebDAV/SMB/115 同一套建 manga+chapter 与文件身份逻辑）。
+                        onOpenTreeBook = { entry ->
+                            scope.launch {
+                                try {
+                                    when {
+                                        entry.chapterUrl.startsWith("webdav:") -> {
+                                            val connId = entry.sourceKey.removePrefix("webdav:")
+                                            val conn = WebDavConnectionStore.all().firstOrNull { it.id == connId }
+                                            if (conn == null) {
+                                                Toast.makeText(context, "WebDAV 连接不存在", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                openWebDavTestFile(context, storagePreferences, conn, entry.openLocator)
+                                            }
+                                        }
+                                        entry.chapterUrl.startsWith("smb://") -> {
+                                            val connId = entry.sourceKey.removePrefix("smb:")
+                                            val conn = SmbConnectionStore.all().firstOrNull { it.id == connId }
+                                            if (conn == null) {
+                                                Toast.makeText(context, "SMB 连接不存在", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                openSmbFile(
+                                                    context,
+                                                    conn,
+                                                    WebDavCredentialCrypto.decryptStored(conn.passEnc),
+                                                    entry.openLocator,
+                                                )
+                                            }
+                                        }
+                                        entry.chapterUrl.startsWith("115://") -> {
+                                            val connId = entry.sourceKey.removePrefix("115:")
+                                            val conn = Cloud115ConnectionStore.all().firstOrNull { it.id == connId }
+                                            val cloudEntry = entry.cloudEntry
+                                            if (conn == null || cloudEntry == null) {
+                                                Toast.makeText(context, "115 条目不可用", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                openCloud115File(context, conn, cloudEntry, entry.parentName)
+                                            }
+                                        }
+                                        else -> {
+                                            // 本地：散图目录要传目录本身 + 首张图名（阅读器定位到该图），归档传文件本身。
+                                            val file = if (entry.isImageBundle) {
+                                                resolveLocalFile(entry.chapterUrl)
+                                            } else {
+                                                resolveLocalFile(entry.openLocator)
+                                            }
+                                            if (file == null) {
+                                                Toast.makeText(context, "找不到文件：${entry.name}", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                openLocalFile(
+                                                    context,
+                                                    file,
+                                                    entry.name,
+                                                    if (entry.isImageBundle) entry.openLocator.substringAfterLast('/') else null,
+                                                )
+                                            }
+                                        }
+                                    }
+                                } catch (ce: kotlinx.coroutines.CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    eu.kanade.tachiyomi.diagnostic.DiagLog.e("ShelfTreeOpen", "打开失败 ${entry.chapterUrl}", t)
+                                    Toast.makeText(context, "打开失败：${t.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
                     )
                     MainTab.Continue -> NewContinueTab(
                         refreshTick = refreshTick,

@@ -42,6 +42,11 @@ object ShelfPreferences {
     val sort = prefs.getEnum("shelf_sort", ShelfSort.LAST_READ)
     val viewMode = prefs.getEnum("shelf_view_mode", ShelfViewMode.LIST)
 
+    // 1.9.14：来源目录树共用一套排序键 + 方向（默认最近阅读、降序），以及可选的限流预取开关。
+    val treeSort = prefs.getEnum("shelf_tree_sort", ShelfSort.LAST_READ)
+    val treeSortDesc = prefs.getBoolean("shelf_tree_sort_desc", true)
+    val treePrefetch = prefs.getBoolean("shelf_tree_prefetch", false)
+
     /** 网格列数（横向）；默认 3，可设 1–8。 */
     val gridColumns = prefs.getInt("shelf_grid_columns", 3)
 

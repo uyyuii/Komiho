@@ -5,6 +5,13 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.14" changeDate="December 23,2026">
+        <changelogtext>[b]Komiho 1.9.14[/b]</changelogtext>
+        <changelogtext>[b]重構[/b] 書架改為「來源根卡片 → 多層資料夾導覽」：本機 / WebDAV / SMB / 115 各為來源根卡片，直接顯示來源目錄裡的全部書籍與子資料夾</changelogtext>
+        <changelogtext>[b]新增[/b] 多層目錄支援麵包屑與返回堆疊（手勢返回逐層後退）；支援最近閱讀 / 加入時間 / 檔案名稱 / 閱讀進度正反序排序並保留設定</changelogtext>
+        <changelogtext>[b]新增[/b] 目前層級搜尋、空狀態 / 錯誤提示與重新整理；子資料夾封面與已讀 / 總本數僅用歷史與已造訪目錄快取，不預取</changelogtext>
+        <changelogtext>[b]新增[/b] 書架首頁右下角「續讀上次」懸浮按鈕，一鍵開啟上一次閱讀的書籍</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.13" changeDate="December 12,2026">
         <changelogtext>[b]Komiho 1.9.13[/b]</changelogtext>
         <changelogtext>[b]優化[/b] 書架資料夾聚合卡片角標由「N 本」改為「已讀/總本數」（如 2/8），總數依來源統計目錄內可讀書（本機/WebDAV/SMB/115）</changelogtext>

@@ -1142,7 +1142,7 @@ private fun GridNumberPicker(
 }
 
 @Composable
-private fun GridSettingsDialog(
+internal fun GridSettingsDialog(
     columns: Int,
     rows: Int,
     onDismiss: () -> Unit,

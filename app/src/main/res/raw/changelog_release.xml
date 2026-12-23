@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.14" changeDate="December 23,2026">
+        <changelogtext>[b]Komiho 1.9.14[/b]</changelogtext>
+        <changelogtext>[b]重构[/b] 书架改为「来源根卡片 → 多级文件夹导航」：本地 / WebDAV / SMB / 115 各为来源根卡片，直接显示来源目录里的全部书籍与子文件夹</changelogtext>
+        <changelogtext>[b]新增[/b] 多级目录支持面包屑与返回栈（手势返回逐级后退）；支持最近阅读 / 添加时间 / 文件名称 / 阅读进度正逆序排序并保留设置</changelogtext>
+        <changelogtext>[b]新增[/b] 当前层级搜索、空态 / 错误提示与刷新；子文件夹封面与已读 / 总本数仅用历史与已访问目录缓存，不预取</changelogtext>
+        <changelogtext>[b]新增[/b] 书架首页右下角「续读上次」悬浮按钮，一键打开上一次阅读的书籍</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.13" changeDate="December 12,2026">
         <changelogtext>[b]Komiho 1.9.13[/b]</changelogtext>
         <changelogtext>[b]优化[/b] 书架文件夹聚合卡片角标由「N 本」改为「已读/总本数」（如 2/8），总数按来源统计目录内可读书（本地/WebDAV/SMB/115）</changelogtext>

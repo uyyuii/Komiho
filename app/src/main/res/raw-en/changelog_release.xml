@@ -6,6 +6,13 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.14" changeDate="December 23, 2026">
+        <changelogtext>[b]Komiho 1.9.14[/b]</changelogtext>
+        <changelogtext>[b]Refactored[/b] Shelf into source root cards leading to multi-level folder navigation: local / WebDAV / SMB / 115 each appear as a root card listing all books and subfolders</changelogtext>
+        <changelogtext>[b]Added[/b] Breadcrumbs and back stack for folder levels, sorting by last read / added time / file name / progress in both directions with persisted settings</changelogtext>
+        <changelogtext>[b]Added[/b] Current-level search, empty/error states and refresh; folder covers and read/total counts only use history and visited-directory caches (no prefetch)</changelogtext>
+        <changelogtext>[b]Added[/b] "Resume Last" floating button at the bottom-right of the shelf home to reopen the last read book</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.13" changeDate="December 12, 2026">
         <changelogtext>[b]Komiho 1.9.13[/b]</changelogtext>
         <changelogtext>[b]Improved[/b] Shelf folder card badge now shows "read/total" (e.g. 2/8) instead of "N books"; total counted per source (local/WebDAV/SMB/115)</changelogtext>

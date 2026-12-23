@@ -1,5 +1,13 @@
 # Komiho Changelog
 
+## v1.9.14 (2026-12-23)
+
+- Refactored the shelf into "source root cards -> multi-level folder navigation": local / WebDAV / SMB / 115 each appear as a root card, and the shelf lists all books and subfolders in the source directory
+- Added breadcrumbs and a back stack for folder levels (back gesture steps up one level), plus sorting by last read / added time / file name / reading progress in ascending or descending order, with persisted sort and view settings
+- Added current-level search, empty/error states and manual refresh; folder covers and read/total counts only use history and already-visited directory caches (no prefetching; a rate-limited prefetch toggle is available in the menu)
+- Added a "Resume Last" floating button at the bottom-right of the shelf home to reopen the last read book with one tap
+- Kept the File Library (4th tab) in-place file browsing separate from the shelf tree
+
 ## v1.9.13 (2026-12-12)
 
 - Improved shelf folder aggregate cards: badge now shows "read/total" (e.g. 2/8) instead of "N books"; total is counted per source (local/WebDAV/SMB/115, cached)

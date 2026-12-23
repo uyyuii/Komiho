@@ -138,7 +138,7 @@ data class ShelfSourceReadStats(
     val latest: ShelfBookOverlay?,
 )
 
-internal data class ShelfOverlayEntry(
+data class ShelfOverlayEntry(
     val overlay: ShelfBookOverlay,
     val sourceKey: String,
     val webDavFullUrl: String?,

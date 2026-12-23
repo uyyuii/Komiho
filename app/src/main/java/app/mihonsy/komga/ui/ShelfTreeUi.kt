@@ -79,6 +79,8 @@ import app.mihonsy.komga.data.ShelfTreeCache
 import app.mihonsy.komga.data.ShelfTreeFolder
 import app.mihonsy.komga.data.ShelfTreeRepository
 import app.mihonsy.komga.data.ShelfViewMode
+import app.mihonsy.komga.data.sortShelfBooks
+import app.mihonsy.komga.data.sortShelfFolders
 import app.mihonsy.komga.data.cloud115.Cloud115CoverCache
 import app.mihonsy.komga.data.smb.SmbCoverCache
 import app.mihonsy.komga.data.webdav.WebDavCoverCache

@@ -1,5 +1,13 @@
 # Komiho Changelog
 
+## v1.9.16 (2026-12-24)
+
+- Fixed folder card subtitles to show how many subfolders it contains (or how many books when there are no subfolders, counted from visited-directory cache only), instead of showing the reading page of a book inside; individual books still show "current page/total pages"
+- Fixed scroll position restoration when entering a subfolder from a folder/book list and returning with the back gesture or back key (grid and list positions are remembered separately, and the shelf home position is kept too)
+- Added support for adding arbitrary local paths to "All Sources" (the + button at the top-right or long-press Local Storage); a local path opens as its own source and works with absolute paths outside the current browse root
+- Added long-press management on source cards: edit or delete local paths; edit name, address and credentials or delete WebDAV / SMB / 115 sources without deleting files or reading history
+- Improved source root cards and folder covers still rely only on history and visited-directory caches, with no prefetching
+
 ## v1.9.15 (2026-12-24)
 
 - Added folder cover mosaics (up to 4 tiles): shows the most recently read books in the folder first, fills remaining tiles with sorted subfolder covers, and falls back to the first sorted book's cover for book-only folders without reading history

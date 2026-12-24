@@ -83,6 +83,22 @@ object ShelfPreferences {
         },
     )
 
+    // 1.9.16：用户添加到「全部来源」的本地任意路径（path -> 显示名称，键值均 Base64 编码存储）。
+    private val localExtraPathsPref = prefs.getObjectFromString(
+        key = "shelf_local_extra_paths",
+        defaultValue = emptyMap<String, String>(),
+        serializer = { map ->
+            map.entries.joinToString(";") { "${key(it.key)}=${key(it.value)}" }
+        },
+        deserializer = { raw ->
+            raw.split(";").mapNotNull { part ->
+                val i = part.indexOf('=')
+                if (i <= 0) return@mapNotNull null
+                runCatching { decode(part.substring(0, i)) to decode(part.substring(i + 1)) }.getOrNull()
+            }.toMap()
+        },
+    )
+
     private fun key(url: String): String =
         Base64.encodeToString(url.toByteArray(Charsets.UTF_8), flags)
 
@@ -139,5 +155,33 @@ object ShelfPreferences {
         val next = groupPref.get().toMutableMap()
         urls.forEach { next[key(it)] = group }
         groupPref.set(next)
+    }
+
+    /** 已添加的本地路径来源：path -> 自定义名称（空串表示用目录名）。 */
+    fun localExtraPaths(): List<Pair<String, String>> =
+        localExtraPathsPref.get().entries
+            .map { it.key to it.value }
+            .sortedBy { it.first }
+
+    fun addLocalExtraPath(path: String, title: String) {
+        val p = path.trim()
+        if (p.isEmpty()) return
+        val next = localExtraPathsPref.get().toMutableMap()
+        next[p] = title.trim()
+        localExtraPathsPref.set(next)
+    }
+
+    fun updateLocalExtraPath(oldPath: String, newPath: String, title: String) {
+        val next = localExtraPathsPref.get().toMutableMap()
+        next.remove(oldPath)
+        val p = newPath.trim()
+        if (p.isNotEmpty()) next[p] = title.trim()
+        localExtraPathsPref.set(next)
+    }
+
+    fun removeLocalExtraPath(path: String) {
+        val next = localExtraPathsPref.get().toMutableMap()
+        next.remove(path)
+        localExtraPathsPref.set(next)
     }
 }

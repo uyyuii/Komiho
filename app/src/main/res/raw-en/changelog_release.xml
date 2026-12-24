@@ -6,6 +6,14 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.16" changeDate="December 24, 2026">
+        <changelogtext>[b]Komiho 1.9.16[/b]</changelogtext>
+        <changelogtext>[b]Fixed[/b] Folder card subtitles now show how many subfolders it contains (or how many books when there are no subfolders, counted from visited-directory cache only) instead of a book reading page inside; individual books still show current page/total pages</changelogtext>
+        <changelogtext>[b]Fixed[/b] Scroll position is remembered when entering a subfolder and returning with the back gesture or back key (grid and list positions separately; shelf home position is kept too)</changelogtext>
+        <changelogtext>[b]Added[/b] "All Sources" supports adding arbitrary local paths (top-right + button or long-press Local Storage); a local path opens as its own source and works outside the current browse root</changelogtext>
+        <changelogtext>[b]Added[/b] Long-press source cards to edit or delete local paths and to edit name/address/credentials or delete WebDAV, SMB and 115 sources without deleting files or reading history</changelogtext>
+        <changelogtext>[b]Improved[/b] Source root cards and folder covers still use only history and visited-directory caches, with no prefetching</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.15" changeDate="December 24, 2026">
         <changelogtext>[b]Komiho 1.9.15[/b]</changelogtext>
         <changelogtext>[b]Added[/b] Folder cover mosaics (up to 4 tiles): prefer the most recently read books in the folder, fill remaining tiles with sorted subfolder covers, and default to the first sorted book cover for book-only folders without reading history</changelogtext>

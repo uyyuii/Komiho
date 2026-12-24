@@ -49,6 +49,8 @@ data class ShelfSourceInfo(
     val connId: String = "",
     /** 115 章节 URL 用的账号级 ownerId（其它来源为空）。 */
     val urlOwnerId: String = "",
+    /** 1.9.16：本地额外路径来源（非内置本地根）对应的真实目录；内置来源为空。 */
+    val extraLocalPath: String = "",
 )
 
 /** 目录里的一个子文件夹（含历史叠加出的已读统计与封面拼贴）。 */
@@ -65,6 +67,8 @@ data class ShelfTreeFolder(
     val readCount: Int = 0,
     /** 仅当该文件夹的目录列表之前被访问过（有缓存）时才有值，不预取。 */
     val totalCount: Int? = null,
+    /** 1.9.16：已访问过（有缓存）时里面的子文件夹数量；未知为 null。 */
+    val folderCount: Int? = null,
     val lastReadAt: Long = 0L,
     val addedAt: Long = 0L,
     val latestBookName: String? = null,
@@ -78,13 +82,26 @@ data class ShelfTreeFolder(
             else -> null
         }
 
-    /** 网格卡片副标题：优先正在读那本的当前页码，其次最近书名/数量，最后「文件夹」。 */
+    /** 网格卡片副标题：显示里面有多少文件夹；没有文件夹则显示多少本书（仅用已访问缓存）。 */
     val subtitle: String
-        get() = latestPageLabel ?: latestBookName ?: statsLabel ?: "文件夹"
+        get() = when {
+            folderCount != null && folderCount > 0 -> buildString {
+                append("$folderCount 个文件夹")
+                val books = totalCount ?: 0
+                if (books > 0) append(" · $books 本书")
+            }
+            totalCount != null && totalCount > 0 -> "$totalCount 本书"
+            folderCount != null -> "空文件夹"
+            readCount > 0 -> "已读 $readCount 本"
+            else -> "文件夹"
+        }
 
-    /** 列表行副标题：数量 + 页码一起显示。 */
+    /** 列表行副标题：文件夹/书籍数量 + 已读进度（不再显示正在读那本的页码）。 */
     val listSubtitle: String
-        get() = listOfNotNull(statsLabel, latestPageLabel ?: latestBookName).joinToString(" · ").ifBlank { "文件夹" }
+        get() = listOfNotNull(
+            subtitle,
+            statsLabel?.takeIf { it.contains('/') || (readCount > 0 && totalCount == null) },
+        ).distinct().joinToString(" · ")
 }
 
 /** 目录里的一个可读条目（归档/epub/pdf/mobi，或散图目录聚合出的一本）。 */
@@ -343,6 +360,21 @@ object ShelfTreeRepository {
             rootLocator = baseReal.orEmpty(),
             connId = "local",
         )
+        // 1.9.16：用户添加到「全部来源」的本地任意路径。
+        ShelfPreferences.localExtraPaths().forEach { (path, customTitle) ->
+            val title = customTitle.ifBlank {
+                runCatching { File(path).name }.getOrNull().orEmpty().ifBlank { path }
+            }
+            out += ShelfSourceInfo(
+                key = localPathSourceKey(path),
+                kind = ShelfSourceKind.LOCAL,
+                title = title,
+                subtitle = path,
+                rootLocator = path,
+                connId = "local",
+                extraLocalPath = path,
+            )
+        }
         WebDavConnectionStore.all().forEach { c ->
             val host = runCatching { java.net.URI(c.baseUrl).host }.getOrNull().orEmpty()
             val title = c.name.ifBlank { host.ifBlank { "WebDAV" } }
@@ -545,18 +577,20 @@ object ShelfTreeRepository {
 
     private fun listLocal(source: ShelfSourceInfo, locator: String): List<ShelfRawEntry> {
         val fs = Injekt.get<LocalSourceFileSystem>()
-        val base = fs.getBaseDirectory() ?: error("未设置本地目录")
-        val dir = if (locator.isBlank() || locator == source.rootLocator) {
-            base
+        val base = if (locator.isBlank() || (source.extraLocalPath.isBlank() && locator == source.rootLocator)) {
+            fs.getBaseDirectory() ?: error("未设置本地目录")
         } else {
+            null
+        }
+        val dir = base ?: (
             fs.resolveUnderBase(locator)
                 ?: runCatching {
                     File(locator).takeIf { it.isDirectory }?.let { UniFile.fromFile(it) }
                 }.getOrNull()
                 ?: error("目录不可访问")
-        }
+            )
         val rootPath = source.rootLocator.ifBlank {
-            runCatching { fs.realPathOf(base) }.getOrNull().orEmpty()
+            base?.let { runCatching { fs.realPathOf(it) }.getOrNull() }.orEmpty()
         }
         val out = mutableListOf<ShelfRawEntry>()
         dir.listFiles()?.forEach { f ->
@@ -625,6 +659,7 @@ object ShelfTreeRepository {
         val childKey = ShelfTreeCache.key(source.key, e.locator)
         val cachedKids = ShelfTreeCache.peek(context, childKey)
         val total = cachedKids?.let { countReadableBooks(it) }
+        val foldersInside = cachedKids?.count { it.isDir }
         val childAdded = cachedKids?.maxOfOrNull { child ->
             entryAddedAt(source, e.locator, child)
         } ?: 0L
@@ -636,6 +671,7 @@ object ShelfTreeRepository {
             coverModels = emptyList(),
             readCount = stats.readCount,
             totalCount = total,
+            folderCount = foldersInside,
             lastReadAt = stats.lastReadAt,
             addedAt = maxOf(e.mtime, childAdded),
             latestBookName = latest?.rep?.chapterName?.takeIf { it.isNotBlank() },
@@ -931,5 +967,14 @@ object ShelfTreeRepository {
         }
         ShelfSourceKind.SMB -> locator.trim('/').substringAfterLast('/').ifBlank { source.title }
         ShelfSourceKind.CLOUD115 -> source.title
+    }
+
+    /** 本地额外路径来源的稳定 key（Base64 避免路径里的分隔符影响缓存键）。 */
+    private fun localPathSourceKey(path: String): String {
+        val encoded = android.util.Base64.encodeToString(
+            path.toByteArray(Charsets.UTF_8),
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING,
+        )
+        return "localpath:$encoded"
     }
 }

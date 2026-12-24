@@ -4,6 +4,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,10 +25,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Folder
@@ -38,6 +43,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -52,9 +58,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +74,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -83,8 +92,13 @@ import app.mihonsy.komga.data.ShelfTreeRepository
 import app.mihonsy.komga.data.ShelfViewMode
 import app.mihonsy.komga.data.sortShelfBooks
 import app.mihonsy.komga.data.sortShelfFolders
+import app.mihonsy.komga.data.cloud115.Cloud115Api
+import app.mihonsy.komga.data.cloud115.Cloud115ConnectionStore
 import app.mihonsy.komga.data.cloud115.Cloud115CoverCache
+import app.mihonsy.komga.data.smb.SmbConnection
+import app.mihonsy.komga.data.smb.SmbConnectionStore
 import app.mihonsy.komga.data.smb.SmbCoverCache
+import app.mihonsy.komga.data.webdav.WebDavConnectionStore
 import app.mihonsy.komga.data.webdav.WebDavCoverCache
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
@@ -95,6 +109,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Date
 import java.util.Locale
 
@@ -210,6 +225,17 @@ internal fun ShelfTreeTab(
     var bookMenu by remember { mutableStateOf<ShelfTreeBook?>(null) }
     var infoBook by remember { mutableStateOf<ShelfTreeBook?>(null) }
     var rootCovers by remember { mutableStateOf<Map<String, List<Any>>>(emptyMap()) }
+
+    // 1.9.16：来源长按管理 + 本地任意路径添加/编辑。
+    var sourceMenuFor by remember { mutableStateOf<ShelfSourceInfo?>(null) }
+    var editRemoteSource by remember { mutableStateOf<ShelfSourceInfo?>(null) }
+    var deleteSource by remember { mutableStateOf<ShelfSourceInfo?>(null) }
+    var editLocalSource by remember { mutableStateOf<ShelfSourceInfo?>(null) }
+    var addLocalPathOpen by remember { mutableStateOf(false) }
+
+    // 1.9.16：记住每个目录（含网格/列表两种视图）上次滑动位置，进入子目录返回后恢复。
+    val savedScrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
+    val rootGridState = rememberLazyGridState()
 
     val viewMode by remember { ShelfPreferences.viewMode }.changes()
         .collectAsState(ShelfPreferences.viewMode.get())
@@ -447,6 +473,7 @@ internal fun ShelfTreeTab(
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onOpenFileTab) { Text("打开文件目录") }
+                            TextButton(onClick = { addLocalPathOpen = true }) { Text("添加本地路径") }
                             TextButton(onClick = { localTick++ }) { Text("重试") }
                         }
                     }
@@ -474,7 +501,7 @@ internal fun ShelfTreeTab(
                     .sortedByDescending { overlay.sourceStats(it).lastReadAt }
             }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -482,6 +509,9 @@ internal fun ShelfTreeTab(
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f),
                 )
+                IconButton(onClick = { addLocalPathOpen = true }) {
+                    Icon(Icons.Filled.Add, contentDescription = "添加本地路径")
+                }
                 Text(
                     if (q.isBlank()) "${rootSources.size} 个来源" else "匹配 ${rootSources.size} 个来源",
                     style = MaterialTheme.typography.labelSmall,
@@ -499,6 +529,7 @@ internal fun ShelfTreeTab(
                 } else {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
+                        state = rootGridState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -520,6 +551,7 @@ internal fun ShelfTreeTab(
                                     selection = emptySet()
                                     trail = listOf(TreeCrumb(src.key, src.rootLocator, src.title))
                                 },
+                                onLongClick = { sourceMenuFor = src },
                             )
                         }
                     }
@@ -548,6 +580,60 @@ internal fun ShelfTreeTab(
                     )
                 }
             }
+        }
+        // 1.9.16：来源长按菜单 / 本地路径增改 / 远程来源编辑 / 删除确认。
+        sourceMenuFor?.let { src ->
+            SourceMenuDialog(
+                source = src,
+                onDismiss = { sourceMenuFor = null },
+                onAddLocalPath = { sourceMenuFor = null; addLocalPathOpen = true },
+                onOpenFileTab = { sourceMenuFor = null; onOpenFileTab() },
+                onEditLocal = { sourceMenuFor = null; editLocalSource = src },
+                onEditRemote = { sourceMenuFor = null; editRemoteSource = src },
+                onDelete = { sourceMenuFor = null; deleteSource = src },
+            )
+        }
+        if (addLocalPathOpen) {
+            LocalPathEditDialog(
+                existing = null,
+                onDismiss = { addLocalPathOpen = false },
+                onSaved = { newPath, title ->
+                    ShelfPreferences.addLocalExtraPath(newPath, title)
+                    addLocalPathOpen = false
+                    localTick++
+                },
+            )
+        }
+        editLocalSource?.let { src ->
+            LocalPathEditDialog(
+                existing = src,
+                onDismiss = { editLocalSource = null },
+                onSaved = { newPath, title ->
+                    ShelfPreferences.updateLocalExtraPath(src.extraLocalPath, newPath, title)
+                    editLocalSource = null
+                    localTick++
+                },
+            )
+        }
+        editRemoteSource?.let { src ->
+            RemoteSourceEditDialog(
+                source = src,
+                onDismiss = { editRemoteSource = null },
+                onSaved = {
+                    editRemoteSource = null
+                    localTick++
+                },
+            )
+        }
+        deleteSource?.let { src ->
+            DeleteSourceDialog(
+                source = src,
+                onDismiss = { deleteSource = null },
+                onDeleted = {
+                    deleteSource = null
+                    localTick++
+                },
+            )
         }
         return
     }
@@ -835,26 +921,93 @@ internal fun ShelfTreeTab(
                 }
             }
             viewMode == ShelfViewMode.LIST -> {
-                LazyColumn(
-                    Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                ) {
-                    if (sortedFolders.isNotEmpty()) {
-                        item(key = "hdr_folders") {
-                            TreeSectionHeader("文件夹（${sortedFolders.size}）")
-                        }
-                        items(sortedFolders, key = { "f:${it.locator}" }) { folder ->
-                            TreeFolderRow(folder = folder, onClick = { enterFolder(folder) })
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                val currentKey = "${crumb.sourceKey}|${crumb.locator}"
+                val scrollKey = "$currentKey|LIST"
+                key(currentKey, "LIST") {
+                    val saved = savedScrollPositions[scrollKey]
+                    val listState = rememberLazyListState(
+                        initialFirstVisibleItemIndex = saved?.first ?: 0,
+                        initialFirstVisibleItemScrollOffset = saved?.second ?: 0,
+                    )
+                    DisposableEffect(currentKey, viewMode) {
+                        onDispose {
+                            savedScrollPositions[scrollKey] =
+                                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
                         }
                     }
-                    if (sortedBooks.isNotEmpty()) {
-                        item(key = "hdr_books") {
-                            TreeSectionHeader("书籍（${sortedBooks.size}）")
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                    ) {
+                        if (sortedFolders.isNotEmpty()) {
+                            item(key = "hdr_folders") {
+                                TreeSectionHeader("文件夹（${sortedFolders.size}）")
+                            }
+                            items(sortedFolders, key = { "f:${it.locator}" }) { folder ->
+                                TreeFolderRow(folder = folder, onClick = { enterFolder(folder) })
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                        }
+                        if (sortedBooks.isNotEmpty()) {
+                            item(key = "hdr_books") {
+                                TreeSectionHeader("书籍（${sortedBooks.size}）")
+                            }
+                            items(sortedBooks, key = { "b:${it.chapterUrl}" }) { book ->
+                                TreeBookRow(
+                                    book = book,
+                                    selected = book.chapterUrl in selection,
+                                    onClick = {
+                                        if (selection.isNotEmpty()) {
+                                            selection = if (book.chapterUrl in selection) {
+                                                selection - book.chapterUrl
+                                            } else {
+                                                selection + book.chapterUrl
+                                            }
+                                        } else {
+                                            openBook(book)
+                                        }
+                                    },
+                                    onLongClick = { bookMenu = book },
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {
+                val currentKey = "${crumb.sourceKey}|${crumb.locator}"
+                val scrollKey = "$currentKey|GRID"
+                key(currentKey, "GRID") {
+                    val saved = savedScrollPositions[scrollKey]
+                    val gridState = rememberLazyGridState(
+                        initialFirstVisibleItemIndex = saved?.first ?: 0,
+                        initialFirstVisibleItemScrollOffset = saved?.second ?: 0,
+                    )
+                    DisposableEffect(currentKey, viewMode) {
+                        onDispose {
+                            savedScrollPositions[scrollKey] =
+                                gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+                        }
+                    }
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns.coerceIn(1, 8)),
+                        state = gridState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                    ) {
+                        items(sortedFolders, key = { "f:${it.locator}" }) { folder ->
+                            TreeFolderCard(
+                                folder = folder,
+                                coverHeight = gridCoverHeight,
+                                onClick = { enterFolder(folder) },
+                            )
                         }
                         items(sortedBooks, key = { "b:${it.chapterUrl}" }) { book ->
-                            TreeBookRow(
+                            TreeBookCard(
                                 book = book,
+                                coverHeight = gridCoverHeight,
                                 selected = book.chapterUrl in selection,
                                 onClick = {
                                     if (selection.isNotEmpty()) {
@@ -869,42 +1022,7 @@ internal fun ShelfTreeTab(
                                 },
                                 onLongClick = { bookMenu = book },
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
-                    }
-                }
-            }
-            else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns.coerceIn(1, 8)),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                ) {
-                    items(sortedFolders, key = { "f:${it.locator}" }) { folder ->
-                        TreeFolderCard(
-                            folder = folder,
-                            coverHeight = gridCoverHeight,
-                            onClick = { enterFolder(folder) },
-                        )
-                    }
-                    items(sortedBooks, key = { "b:${it.chapterUrl}" }) { book ->
-                        TreeBookCard(
-                            book = book,
-                            coverHeight = gridCoverHeight,
-                            selected = book.chapterUrl in selection,
-                            onClick = {
-                                if (selection.isNotEmpty()) {
-                                    selection = if (book.chapterUrl in selection) {
-                                        selection - book.chapterUrl
-                                    } else {
-                                        selection + book.chapterUrl
-                                    }
-                                } else {
-                                    openBook(book)
-                                }
-                            },
-                            onLongClick = { bookMenu = book },
-                        )
                     }
                 }
             }
@@ -1016,9 +1134,10 @@ private fun SourceRootCard(
     covers: List<Any>,
     statsText: String,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 1.dp,
@@ -1073,6 +1192,462 @@ private fun SourceRootCard(
             )
         }
     }
+}
+
+/** 1.9.16：来源卡片长按菜单（本地内置根 / 本地额外路径 / 远程连接）。 */
+@Composable
+private fun SourceMenuDialog(
+    source: ShelfSourceInfo,
+    onDismiss: () -> Unit,
+    onAddLocalPath: () -> Unit,
+    onOpenFileTab: () -> Unit,
+    onEditLocal: () -> Unit,
+    onEditRemote: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(source.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column {
+                Text(
+                    source.subtitle.ifBlank { source.kind.label },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+                when {
+                    source.kind == ShelfSourceKind.LOCAL && source.extraLocalPath.isBlank() -> {
+                        Text(
+                            "内置本地根目录",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = onAddLocalPath, modifier = Modifier.fillMaxWidth()) {
+                            Text("添加本地路径")
+                        }
+                        TextButton(onClick = onOpenFileTab, modifier = Modifier.fillMaxWidth()) {
+                            Text("编辑本地根目录（打开文件目录）")
+                        }
+                    }
+                    source.kind == ShelfSourceKind.LOCAL -> {
+                        TextButton(onClick = onEditLocal, modifier = Modifier.fillMaxWidth()) {
+                            Text("编辑路径")
+                        }
+                        TextButton(onClick = onDelete, modifier = Modifier.fillMaxWidth()) {
+                            Text("删除来源", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    else -> {
+                        TextButton(onClick = onEditRemote, modifier = Modifier.fillMaxWidth()) {
+                            Text("编辑来源")
+                        }
+                        TextButton(onClick = onDelete, modifier = Modifier.fillMaxWidth()) {
+                            Text("删除来源", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/** 添加 / 编辑本地任意路径来源。 */
+@Composable
+private fun LocalPathEditDialog(
+    existing: ShelfSourceInfo?,
+    onDismiss: () -> Unit,
+    onSaved: (String, String) -> Unit,
+) {
+    val initialTitle = remember(existing) {
+        existing?.let { s ->
+            ShelfPreferences.localExtraPaths().firstOrNull { it.first == s.extraLocalPath }?.second.orEmpty()
+        }.orEmpty()
+    }
+    var path by remember(existing) { mutableStateOf(existing?.extraLocalPath.orEmpty()) }
+    var title by remember(existing) { mutableStateOf(initialTitle) }
+    var error by remember(existing) { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (existing == null) "添加本地路径" else "编辑本地路径") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = path,
+                    onValueChange = { path = it; error = null },
+                    label = { Text("绝对路径") },
+                    placeholder = { Text("/storage/emulated/0/Books") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("显示名称（可选）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "路径指向已存在的文件夹；名称留空时自动使用文件夹名。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                error?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val raw = path.trim()
+                if (raw.isEmpty()) {
+                    error = "请输入路径"
+                } else if (!raw.startsWith("/")) {
+                    error = "请输入以 / 开头的绝对路径"
+                } else {
+                    val f = File(raw)
+                    when {
+                        !f.exists() -> error = "路径不存在：$raw"
+                        !f.isDirectory -> error = "不是文件夹：$raw"
+                        else -> {
+                            val norm = runCatching { f.canonicalPath }.getOrDefault(raw)
+                            onSaved(norm, title.trim())
+                        }
+                    }
+                }
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun RemoteSourceEditDialog(
+    source: ShelfSourceInfo,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+) {
+    when (source.kind) {
+        ShelfSourceKind.WEBDAV -> WebDavSourceEditDialog(source, onDismiss, onSaved)
+        ShelfSourceKind.SMB -> SmbSourceEditDialog(source, onDismiss, onSaved)
+        ShelfSourceKind.CLOUD115 -> Cloud115SourceEditDialog(source, onDismiss, onSaved)
+        ShelfSourceKind.LOCAL -> Unit
+    }
+}
+
+@Composable
+private fun WebDavSourceEditDialog(
+    source: ShelfSourceInfo,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+) {
+    val conn = remember(source.key) { WebDavConnectionStore.all().firstOrNull { it.id == source.connId } }
+    if (conn == null) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("WebDAV 来源") },
+            text = { Text("连接不存在或已被删除") },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        )
+        return
+    }
+    var name by remember(conn.id) { mutableStateOf(conn.name) }
+    var baseUrl by remember(conn.id) { mutableStateOf(conn.baseUrl) }
+    var user by remember(conn.id) { mutableStateOf(conn.user) }
+    var pass by remember(conn.id) { mutableStateOf("") }
+    var insecure by remember(conn.id) { mutableStateOf(conn.insecureTls) }
+    var error by remember(conn.id) { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑 WebDAV 来源") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("来源名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it; error = null },
+                    label = { Text("服务器地址") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = user,
+                    onValueChange = { user = it },
+                    label = { Text("用户名") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = pass,
+                    onValueChange = { pass = it },
+                    label = { Text("密码（留空表示不修改）") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.fillMaxWidth().clickable { insecure = !insecure },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = insecure, onCheckedChange = { insecure = it })
+                    Text("忽略 HTTPS 证书校验", style = MaterialTheme.typography.bodySmall)
+                }
+                error?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val url = baseUrl.trim()
+                if (url.isEmpty()) {
+                    error = "请填写服务器地址"
+                } else {
+                    runCatching { WebDavConnectionStore.update(conn.id, name, url, user, pass, insecure) }
+                        .onSuccess { onSaved() }
+                        .onFailure { error = "保存失败：${it.message}" }
+                }
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun SmbSourceEditDialog(
+    source: ShelfSourceInfo,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+) {
+    val conn = remember(source.key) { SmbConnectionStore.all().firstOrNull { it.id == source.connId } }
+    if (conn == null) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("SMB 来源") },
+            text = { Text("连接不存在或已被删除") },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        )
+        return
+    }
+    var name by remember(conn.id) { mutableStateOf(conn.name) }
+    var host by remember(conn.id) { mutableStateOf(conn.host) }
+    var portText by remember(conn.id) { mutableStateOf(conn.port.toString()) }
+    var share by remember(conn.id) { mutableStateOf(conn.share) }
+    var path by remember(conn.id) { mutableStateOf(conn.path) }
+    var domain by remember(conn.id) { mutableStateOf(conn.domain) }
+    var user by remember(conn.id) { mutableStateOf(conn.user) }
+    var pass by remember(conn.id) { mutableStateOf("") }
+    var error by remember(conn.id) { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑 SMB 来源") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("来源名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = host,
+                    onValueChange = { host = it; error = null },
+                    label = { Text("主机 / IP") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = portText,
+                        onValueChange = { portText = it; error = null },
+                        label = { Text("端口") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = share,
+                        onValueChange = { share = it; error = null },
+                        label = { Text("共享名") },
+                        singleLine = true,
+                        modifier = Modifier.weight(2f),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = path,
+                    onValueChange = { path = it },
+                    label = { Text("起始路径（可选）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = domain,
+                    onValueChange = { domain = it },
+                    label = { Text("域（可选）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = user,
+                    onValueChange = { user = it },
+                    label = { Text("用户名") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = pass,
+                    onValueChange = { pass = it },
+                    label = { Text("密码（留空表示不修改）") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val h = host.trim()
+                if (h.isEmpty()) {
+                    error = "请填写主机 / IP"
+                } else {
+                    val port = portText.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: SmbConnection.DEFAULT_PORT
+                    runCatching {
+                        SmbConnectionStore.update(
+                            conn.id, name, h, port, share, path, domain, user, pass,
+                        )
+                    }
+                        .onSuccess { onSaved() }
+                        .onFailure { error = "保存失败：${it.message}" }
+                }
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun Cloud115SourceEditDialog(
+    source: ShelfSourceInfo,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+) {
+    val conn = remember(source.key) { Cloud115ConnectionStore.get(source.connId) }
+    if (conn == null) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("115 来源") },
+            text = { Text("连接不存在或已被删除") },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        )
+        return
+    }
+    var name by remember(conn.id) { mutableStateOf(conn.name) }
+    var rootCid by remember(conn.id) { mutableStateOf(conn.rootCid) }
+    var error by remember(conn.id) { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑 115 来源") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("来源名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = rootCid,
+                    onValueChange = { rootCid = it; error = null },
+                    label = { Text("起始目录 CID（0 为根目录）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "授权令牌不在这里显示；如需重新授权请到来源管理删除后重新添加。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                error?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                runCatching { Cloud115ConnectionStore.update(conn.id, name, rootCid, "") }
+                    .onSuccess { onSaved() }
+                    .onFailure { error = "保存失败：${it.message}" }
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun DeleteSourceDialog(
+    source: ShelfSourceInfo,
+    onDismiss: () -> Unit,
+    onDeleted: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("删除来源") },
+        text = {
+            Text(
+                "确定删除来源「${source.title}」？\n只移除这个来源入口，不会删除本地或远程文件；已有阅读历史与进度仍会保留。",
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                runCatching {
+                    when (source.kind) {
+                        ShelfSourceKind.LOCAL -> {
+                            if (source.extraLocalPath.isNotBlank()) {
+                                ShelfPreferences.removeLocalExtraPath(source.extraLocalPath)
+                            }
+                        }
+                        ShelfSourceKind.WEBDAV -> WebDavConnectionStore.remove(source.connId)
+                        ShelfSourceKind.SMB -> SmbConnectionStore.remove(source.connId)
+                        ShelfSourceKind.CLOUD115 -> {
+                            Cloud115ConnectionStore.remove(source.connId)
+                            Cloud115Api.invalidateCache(source.connId)
+                        }
+                    }
+                }
+                onDeleted()
+            }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 /** 文件夹封面拼贴：1 张满铺 / 2 张左右 / 3 张左一右二 / 4 张 2×2。 */

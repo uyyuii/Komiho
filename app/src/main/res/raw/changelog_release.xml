@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.16" changeDate="December 24,2026">
+        <changelogtext>[b]Komiho 1.9.16[/b]</changelogtext>
+        <changelogtext>[b]修復[/b] 資料夾卡片副標題改為顯示裡面有多少資料夾（沒有資料夾則顯示多少本書，僅用已造訪快取計數），不再誤顯示正在閱讀那本書的頁碼；具體書籍仍顯示「目前頁碼/總頁數」</changelogtext>
+        <changelogtext>[b]修復[/b] 在資料夾與書籍清單滑動後進入子資料夾，手勢 / 返回鍵回到上一級時會記住上次的捲動位置（網格與清單分別記憶，返回書架首頁也保持位置）</changelogtext>
+        <changelogtext>[b]新增[/b] 「全部來源」支援新增任意本機路徑（右上角 + 或長按本機儲存），本機路徑可作為獨立來源開啟；相容目前瀏覽根之外的絕對路徑</changelogtext>
+        <changelogtext>[b]新增[/b] 來源卡片支援長按管理：本機路徑可編輯 / 刪除；WebDAV、SMB、115 來源可編輯名稱、位址、帳號等設定或刪除（不刪除檔案與閱讀歷史）</changelogtext>
+        <changelogtext>[b]優化[/b] 來源根卡片與資料夾封面仍僅使用歷史與已造訪目錄快取，繼續不預取</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.15" changeDate="December 24,2026">
         <changelogtext>[b]Komiho 1.9.15[/b]</changelogtext>
         <changelogtext>[b]新增[/b] 資料夾封面拼貼（最多 4 張）：優先顯示資料夾內最近閱讀過的書封面，不足 4 張時按目前排序以子資料夾封面補齊；純書目錄沒有在讀紀錄時預設顯示第一本書封面</changelogtext>

@@ -110,18 +110,31 @@ actual class LocalSourceFileSystem(
     private fun baseRealPath(): String? = getBaseDirectory()?.let { realPathOf(it) }
 
     actual fun resolveUnderBase(canonicalUrl: String): UniFile? {
-        val baseRp = baseRealPath() ?: return null
-        if (!canonicalUrl.startsWith(baseRp)) return null
-        // 必须是「整段」前缀：避免 `/漫画社` 被误判为 `/漫画` 之下（否则下钻会拿到错误文件）。
-        if (canonicalUrl.length > baseRp.length && canonicalUrl[baseRp.length] != '/') return null
-        val rel = canonicalUrl.removePrefix(baseRp).trim('/')
-        var cur = getBaseDirectory() ?: return null
-        if (rel.isEmpty()) return cur
-        for (seg in rel.split('/')) {
-            if (seg.isBlank()) continue
-            cur = cur.findFile(seg) ?: return null
+        val baseRp = baseRealPath()
+        if (baseRp != null && canonicalUrl.startsWith(baseRp) &&
+            (canonicalUrl.length == baseRp.length || canonicalUrl[baseRp.length] == '/')
+        ) {
+            // 必须是「整段」前缀：避免 `/漫画社` 被误判为 `/漫画` 之下（否则下钻会拿到错误文件）。
+            val rel = canonicalUrl.removePrefix(baseRp).trim('/')
+            var cur = getBaseDirectory()
+            if (cur != null) {
+                if (rel.isEmpty()) return cur
+                var found: UniFile? = cur
+                for (seg in rel.split('/')) {
+                    if (seg.isBlank()) continue
+                    found = found?.findFile(seg)
+                    if (found == null) break
+                }
+                if (found != null) return found
+            }
         }
-        return cur
+        // Komiho 1.9.16: 书架「本地路径」来源可指向当前浏览根之外的任意目录
+        //（例如 SD 卡或存储根之外的绝对路径）；存在时按真实文件直接解析。
+        if (canonicalUrl.startsWith('/')) {
+            val direct = runCatching { File(canonicalUrl).takeIf { it.exists() }?.let { UniFile.fromFile(it) } }.getOrNull()
+            if (direct != null) return direct
+        }
+        return null
     }
 
     actual fun relativeFromBase(canonicalUrl: String): String? {

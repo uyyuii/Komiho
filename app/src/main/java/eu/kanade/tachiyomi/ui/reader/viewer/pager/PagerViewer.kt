@@ -237,6 +237,9 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
                 NavigationRegion.PREV -> moveToPrevious()
                 NavigationRegion.RIGHT -> moveRight()
                 NavigationRegion.LEFT -> moveLeft()
+                NavigationRegion.PREV_CHAPTER -> activity.tapPreviousChapter()
+                NavigationRegion.NEXT_CHAPTER -> activity.tapNextChapter()
+                NavigationRegion.NONE -> Unit
             }
         }
         pager.longTapListener = f@{

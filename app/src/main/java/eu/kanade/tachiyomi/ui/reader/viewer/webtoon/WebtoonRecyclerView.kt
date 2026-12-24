@@ -60,6 +60,10 @@ class WebtoonRecyclerView @JvmOverloads constructor(
     private var isManuallyScrolling = false
     private var tapDuringManualScroll = false
 
+    // Komiho: 本次手势（ACTION_DOWN..ACTION_UP）期间 RecyclerView 是否真的滚动过。
+    // RecyclerView 一旦进入拖拽/产生滚动位移，就说明这是一次滑动手势，抬指时不能再判成点击。
+    private var touchInProgress = false
+
     // Komiho: 已即时处理过的按下时间（downTime）。GestureDetector 的
     // onSingleTapConfirmed 约 300ms 后还会再来一次，用它跳过，避免一次点击翻两屏。
     private val immediateTapDownTimes = HashSet<Long>()
@@ -76,15 +80,25 @@ class WebtoonRecyclerView @JvmOverloads constructor(
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            touchInProgress = true
             tapDuringManualScroll = isManuallyScrolling
         }
 
         detector.onTouchEvent(e)
-        return super.onTouchEvent(e)
+        val handled = super.onTouchEvent(e)
+
+        if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+            touchInProgress = false
+        }
+        return handled
     }
 
     override fun onScrolled(dx: Int, dy: Int) {
         super.onScrolled(dx, dy)
+        // Komiho: 手势期间只要产生了滚动位移，就取消本次手势的「点击」资格。
+        if (touchInProgress && (dx != 0 || dy != 0)) {
+            detector.markScrolled()
+        }
         val layoutManager = layoutManager
         lastVisibleItemPosition =
             (layoutManager as LinearLayoutManager).findLastVisibleItemPosition()
@@ -93,6 +107,9 @@ class WebtoonRecyclerView @JvmOverloads constructor(
 
     override fun onScrollStateChanged(state: Int) {
         super.onScrollStateChanged(state)
+        if (state == SCROLL_STATE_DRAGGING) {
+            detector.markScrolled()
+        }
         val layoutManager = layoutManager
         val visibleItemCount = layoutManager?.childCount ?: 0
         val totalItemCount = layoutManager?.itemCount ?: 0
@@ -257,6 +274,10 @@ class WebtoonRecyclerView @JvmOverloads constructor(
             if (immediateTapDownTimes.remove(ev.downTime)) {
                 return false
             }
+            // Komiho: 本次手势已经滚动过，就不是点击（滑动手势绝不派发 tap）。
+            if (detector.gestureScrolled) {
+                return false
+            }
             if (!tapDuringManualScroll) {
                 tapListener?.invoke(ev)
             }
@@ -302,9 +323,37 @@ class WebtoonRecyclerView @JvmOverloads constructor(
         private var downX = 0
         private var downY = 0
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private val touchSlopSq = touchSlop.toFloat() * touchSlop.toFloat()
         private var isZoomDragging = false
         var isDoubleTapping = false
         var isQuickScaling = false
+
+        // Komiho: 本次手势是否已经滚动过 / 是否出现过多指。
+        // 滚动过的手势绝不判为点击（否则短促轻扫会被当成 tap 触发菜单或翻页）。
+        var gestureScrolled = false
+            private set
+        private var multiPointer = false
+        // Komiho: 本次手势全过程的最大位移（相对按下点），而不是只看抬起时的终点，
+        // 避免「划出去再划回来」被误判为原地点击。阈值与 RecyclerView 的 touchSlop 对齐。
+        private var tapDownX = 0f
+        private var tapDownY = 0f
+        private var maxMoveSq = 0f
+
+        fun markScrolled() {
+            gestureScrolled = true
+        }
+
+        private fun updateTapMovement(x: Float, y: Float) {
+            val dx = x - tapDownX
+            val dy = y - tapDownY
+            val distSq = dx * dx + dy * dy
+            if (distSq > maxMoveSq) {
+                maxMoveSq = distSq
+            }
+            if (distSq > touchSlopSq) {
+                gestureScrolled = true
+            }
+        }
 
         override fun onTouchEvent(ev: MotionEvent): Boolean {
             val action = ev.actionMasked
@@ -315,17 +364,24 @@ class WebtoonRecyclerView @JvmOverloads constructor(
                     scrollPointerId = ev.getPointerId(0)
                     downX = (ev.x + 0.5f).toInt()
                     downY = (ev.y + 0.5f).toInt()
+                    tapDownX = ev.x
+                    tapDownY = ev.y
+                    maxMoveSq = 0f
+                    gestureScrolled = false
+                    multiPointer = false
                     // 防止集合无限增长（正常情况 300ms 后就会被引擎消费掉）
                     if (immediateTapDownTimes.size > 16) {
                         immediateTapDownTimes.clear()
                     }
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
+                    multiPointer = true
                     scrollPointerId = ev.getPointerId(actionIndex)
                     downX = (ev.getX(actionIndex) + 0.5f).toInt()
                     downY = (ev.getY(actionIndex) + 0.5f).toInt()
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    updateTapMovement(ev.x, ev.y)
                     if (isDoubleTapping && isQuickScaling) {
                         return true
                     }
@@ -370,15 +426,18 @@ class WebtoonRecyclerView @JvmOverloads constructor(
                     }
                 }
                 MotionEvent.ACTION_UP -> {
-                    // Komiho: 点击即时翻页（对齐 ComicScreen）——GestureDetector 的
+                    updateTapMovement(ev.x, ev.y)
+                    // Komiho: 点击即时翻页/菜单（对齐 ComicScreen）——GestureDetector 的
                     // onSingleTapConfirmed 要等双击判定超时（约 300ms）才回调，点击会有
-                    // 肉眼可见的停顿。这里在抬手时自行判定：按压够短且几乎没位移就立刻翻页，
-                    // 并记下 downTime 让 300ms 后的 confirmed 跳过。
-                    if (!isDoubleTapping && !isQuickScaling && !isZoomDragging && !tapDuringManualScroll) {
+                    // 肉眼可见的停顿。这里在抬手时自行判定：按压够短、全程位移未超过
+                    // touchSlop、且本次手势没有滚动过，才立刻派发，并记下 downTime 让
+                    // 300ms 后的 confirmed 跳过。真正滑动过的手势绝不触发点击。
+                    if (!isDoubleTapping && !isQuickScaling && !isZoomDragging &&
+                        !tapDuringManualScroll && !gestureScrolled && !multiPointer
+                    ) {
                         val pressDuration = ev.eventTime - ev.downTime
                         if (pressDuration in 0..IMMEDIATE_TAP_MAX_DURATION_MS &&
-                            abs(ev.x - downX) < width / IMMEDIATE_TAP_MOVE_DIVISOR &&
-                            abs(ev.y - downY) < height / IMMEDIATE_TAP_MOVE_DIVISOR
+                            maxMoveSq <= touchSlopSq
                         ) {
                             immediateTapDownTimes.add(ev.downTime)
                             tapListener?.invoke(ev)
@@ -407,11 +466,9 @@ private const val ANIMATOR_DURATION_TIME = 200
 /** 捏合后惯性缩放（[WebtoonRecyclerView.zoomFling]）的常规时长（ms）。 */
 private const val ZOOM_FLING_DURATION = 400
 
-// Komiho: 即时点击翻页的判定阈值（取自 ComicScreen 的 ImgActivity）——
-// 按压时长上限 420ms，允许的最大位移为视区的 1/20（5%），超出即认为是滑动/长按，
-// 交回 GestureDetector 处理，避免误翻。
+// Komiho: 即时点击的判定阈值 —— 按压时长上限 420ms；位移阈值与 RecyclerView 的
+// scaledTouchSlop 对齐（超过即视为滑动，交给 RecyclerView 滚动，绝不判为点击）。
 private const val IMMEDIATE_TAP_MAX_DURATION_MS = 420L
-private const val IMMEDIATE_TAP_MOVE_DIVISOR = 20
 private const val MIN_RATE = 0.5f
 private const val DEFAULT_RATE = 1f
 private const val MAX_SCALE_RATE = 3f

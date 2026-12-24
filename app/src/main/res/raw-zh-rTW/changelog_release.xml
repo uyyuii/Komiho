@@ -5,6 +5,13 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.17" changeDate="December 24,2026">
+        <changelogtext>[b]Komiho 1.9.17[/b]</changelogtext>
+        <changelogtext>[b]修復[/b] 條漫模式滑動手勢誤觸點擊：即時點擊判定改為與 RecyclerView 的 touchSlop 對齊，並記錄手勢全過程最大位移；手勢期間一旦產生捲動或出現多指，抬手時絕不派發點擊，解決「點擊區域選關閉時滑動彈出選單」「選左右時滑動觸發翻頁導致畫面跳動」</changelogtext>
+        <changelogtext>[b]修復[/b] 點擊翻頁與手動滑動互斥：手指開始拖動立即取消點擊翻頁動畫，點擊翻頁前停止殘留慣性捲動，避免兩個捲動來源疊加</changelogtext>
+        <changelogtext>[b]新增[/b] 自訂點擊區域動作：按點擊模式（預設 / L 形 / Kindlish / 邊緣 / 左右 / 關閉）為每個分區單獨指定動作，可選選單、上一頁、下一頁、往左、往右、上一章、下一章、無操作；分頁與條漫各自獨立儲存</changelogtext>
+        <changelogtext>[b]新增[/b] 設定 → 閱讀 與閱讀器內「閱讀模式」頁提供視覺化分區預覽與編輯入口（支援切換區域、還原預設）；未自訂時行為與原本一致，「關閉」模式點擊畫面仍預設開關選單</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.16" changeDate="December 24,2026">
         <changelogtext>[b]Komiho 1.9.16[/b]</changelogtext>
         <changelogtext>[b]修復[/b] 資料夾卡片副標題改為顯示裡面有多少資料夾（沒有資料夾則顯示多少本書，僅用已造訪快取計數），不再誤顯示正在閱讀那本書的頁碼；具體書籍仍顯示「目前頁碼/總頁數」</changelogtext>

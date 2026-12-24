@@ -3,11 +3,14 @@ package eu.kanade.presentation.more.settings.screen
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.reader.settings.ImageEnhancementSection
+import eu.kanade.presentation.reader.settings.TapZoneCustomizeDialog
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderBottomButton
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
@@ -257,6 +260,16 @@ object SettingsReaderScreen : SearchableSettings {
         // Komiho: 翻书动画从属于「翻页动画」总开关，关掉总开关时一并置灰。
         val pageTransitions by readerPreferences.pageTransitionsPager.collectAsState()
 
+        var showTapZoneCustomize by remember { mutableStateOf(false) }
+        if (showTapZoneCustomize) {
+            TapZoneCustomizeDialog(
+                preferences = readerPreferences,
+                isWebtoon = false,
+                mode = navMode,
+                onDismiss = { showTapZoneCustomize = false },
+            )
+        }
+
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.pager_viewer),
             preferenceItems = listOf(
@@ -266,6 +279,11 @@ object SettingsReaderScreen : SearchableSettings {
                         .mapIndexed { index, it -> index to stringResource(it) }
                         .toMap(),
                     title = stringResource(MR.strings.pref_viewer_nav),
+                ),
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(MR.strings.tap_zone_customize),
+                    subtitle = stringResource(MR.strings.tap_zone_customize_summary),
+                    onClick = { showTapZoneCustomize = true },
                 ),
                 Preference.PreferenceItem.ListPreference(
                     preference = readerPreferences.pagerNavInverted,
@@ -408,6 +426,16 @@ object SettingsReaderScreen : SearchableSettings {
         val webtoonTapScrollDuration by readerPreferences.webtoonTapScrollDuration.collectAsState()
         val pageTransitionsWebtoonV2 by readerPreferences.pageTransitionsWebtoonV2.collectAsState()
 
+        var showTapZoneCustomize by remember { mutableStateOf(false) }
+        if (showTapZoneCustomize) {
+            TapZoneCustomizeDialog(
+                preferences = readerPreferences,
+                isWebtoon = true,
+                mode = navMode,
+                onDismiss = { showTapZoneCustomize = false },
+            )
+        }
+
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.webtoon_viewer),
             preferenceItems = listOfNotNull(
@@ -417,6 +445,11 @@ object SettingsReaderScreen : SearchableSettings {
                         .mapIndexed { index, it -> index to stringResource(it) }
                         .toMap(),
                     title = stringResource(MR.strings.pref_viewer_nav),
+                ),
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(MR.strings.tap_zone_customize),
+                    subtitle = stringResource(MR.strings.tap_zone_customize_summary),
+                    onClick = { showTapZoneCustomize = true },
                 ),
                 // MihonSY -->
                 Preference.PreferenceItem.ListPreference(

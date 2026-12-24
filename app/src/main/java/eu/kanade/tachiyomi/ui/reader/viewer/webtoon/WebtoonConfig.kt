@@ -138,6 +138,9 @@ class WebtoonConfig(
         readerPreferences.webtoonSidePadding
             .register({ sidePadding = it }, { imagePropertyChangedListener?.invoke() })
 
+        readerPreferences.webtoonTapZoneOverrides
+            .register({ tapZoneOverrides = it }, { applyTapZoneOverrides() })
+
         readerPreferences.navigationModeWebtoon
             .register({ navigationMode = it }, { updateNavigation(it) })
 
@@ -269,6 +272,13 @@ class WebtoonConfig(
         return LNavigation()
     }
 
+    private var tapZoneOverrides: Set<String> = emptySet()
+
+    private fun applyTapZoneOverrides() {
+        navigator.applyOverrides(navigationMode, tapZoneOverrides)
+        navigationModeChangedListener?.invoke()
+    }
+
     override fun updateNavigation(navigationMode: Int) {
         this.navigator = when (navigationMode) {
             0 -> defaultNavigation()
@@ -279,6 +289,7 @@ class WebtoonConfig(
             5 -> DisabledNavigation()
             else -> defaultNavigation()
         }
+        this.navigator.applyOverrides(navigationMode, tapZoneOverrides)
         navigationModeChangedListener?.invoke()
     }
 }

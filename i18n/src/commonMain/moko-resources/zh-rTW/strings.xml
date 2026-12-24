@@ -581,6 +581,14 @@
     <string name="nav_zone_next">下一頁</string>
     <string name="action_sort_chapter_fetch_date">章節擷取日期</string>
     <string name="nav_zone_right">右邊</string>
+    <string name="nav_zone_none">無操作</string>
+    <string name="tap_zone_customize">自訂各區域功能</string>
+    <string name="tap_zone_customize_summary">為目前點按模式的每個區域指定動作</string>
+    <string name="tap_zone_customize_title">自訂點擊區域</string>
+    <string name="tap_zone_customize_hint">點擊上方預覽中的區域，再在下方選擇該區域的動作。</string>
+    <string name="tap_zone_region">區域 %1$d</string>
+    <string name="tap_zone_background">其餘區域</string>
+    <string name="tap_zone_reset">還原預設</string>
     <string name="rotation_landscape">橫向</string>
     <string name="pref_reader_actions">快顯選單</string>
     <string name="exclude">排除：%s</string>

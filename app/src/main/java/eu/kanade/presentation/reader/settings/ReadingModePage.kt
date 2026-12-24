@@ -1,13 +1,17 @@
 package eu.kanade.presentation.reader.settings
 
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import eu.kanade.domain.manga.model.readerOrientation
 import eu.kanade.domain.manga.model.readingMode
 import eu.kanade.domain.ui.UiPreferences
@@ -27,6 +31,7 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
 
 @Composable
@@ -93,6 +98,8 @@ private fun ColumnScope.PagerViewerSettings(screenModel: ReaderSettingsScreenMod
         onSelect = screenModel.preferences.navigationModePager::set,
         invertMode = pagerNavInverted,
         onSelectInvertMode = screenModel.preferences.pagerNavInverted::set,
+        preferences = screenModel.preferences,
+        isWebtoon = false,
     )
 
     val imageScaleType by screenModel.preferences.imageScaleType.collectAsState()
@@ -271,6 +278,8 @@ private fun ColumnScope.WebtoonViewerSettings(screenModel: ReaderSettingsScreenM
         onSelect = screenModel.preferences.navigationModeWebtoon::set,
         invertMode = webtoonNavInverted,
         onSelectInvertMode = screenModel.preferences.webtoonNavInverted::set,
+        preferences = screenModel.preferences,
+        isWebtoon = true,
     )
 
     // MihonSY -->
@@ -437,6 +446,8 @@ private fun ColumnScope.TapZonesItems(
     onSelect: (Int) -> Unit,
     invertMode: ReaderPreferences.TappingInvertMode,
     onSelectInvertMode: (ReaderPreferences.TappingInvertMode) -> Unit,
+    preferences: ReaderPreferences,
+    isWebtoon: Boolean,
 ) {
     SettingsChipRow(MR.strings.pref_viewer_nav) {
         ReaderPreferences.TapZones.mapIndexed { index, it ->
@@ -458,5 +469,22 @@ private fun ColumnScope.TapZonesItems(
                 )
             }
         }
+    }
+
+    // Komiho: 为当前点击模式的每个区域自定义动作。
+    var showTapZoneCustomize by remember { mutableStateOf(false) }
+    TextButton(
+        onClick = { showTapZoneCustomize = true },
+        modifier = Modifier.padding(start = 16.dp, bottom = 4.dp),
+    ) {
+        Text(stringResource(MR.strings.tap_zone_customize))
+    }
+    if (showTapZoneCustomize) {
+        TapZoneCustomizeDialog(
+            preferences = preferences,
+            isWebtoon = isWebtoon,
+            mode = selected,
+            onDismiss = { showTapZoneCustomize = false },
+        )
     }
 }

@@ -1672,6 +1672,20 @@ class ReaderActivity : BaseActivity() {
     }
 
     /**
+     * Komiho: 点击区域自定义动作为「上一章 / 下一章」时由 viewer 调用。
+     * 没有相邻章节时直接忽略（避免 loadXxxChapter 后 moveToPageIndex(0) 把当前章跳到首页）。
+     */
+    fun tapPreviousChapter() {
+        if (viewModel.state.value.viewerChapters?.prevChapter == null) return
+        loadPreviousChapter()
+    }
+
+    fun tapNextChapter() {
+        if (viewModel.state.value.viewerChapters?.nextChapter == null) return
+        loadNextChapter()
+    }
+
+    /**
      * Called from the viewer when the given [chapter] should be preloaded. It should be called when
      * the viewer is reaching the beginning or end of a chapter or the transition page is active.
      */

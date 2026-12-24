@@ -168,6 +168,11 @@ class WebtoonViewer(
                 // 条漫只认 DRAGGING（手指真在动）：SETTLING 的惯性滚动也占位会把增强饿死
                 // —— 单页推理是 8 秒级，而连续滚动时惯性期很长。
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                        // Komiho: 用户手指开始拖动 → 立刻取消正在跑的点击翻页动画，
+                        // 让列表回到跟手滚动，避免动画和手势同时驱动造成跳动。
+                        scrollAnimator?.cancel()
+                    }
                     eu.kanade.tachiyomi.util.waifu2x.Waifu2x.setUiBusy(
                         newState == RecyclerView.SCROLL_STATE_DRAGGING,
                     )
@@ -208,13 +213,19 @@ class WebtoonViewer(
             when (config.navigator.getAction(pos)) {
                 NavigationRegion.MENU -> activity.toggleMenu()
                 NavigationRegion.NEXT, NavigationRegion.RIGHT -> {
+                    // Komiho: 点击翻页前先停掉残留惯性滚动，避免与翻页动画抢滚动。
+                    recycler.stopScroll()
                     markFlipForRollback()
                     scrollDown()
                 }
                 NavigationRegion.PREV, NavigationRegion.LEFT -> {
+                    recycler.stopScroll()
                     markFlipForRollback()
                     scrollUp()
                 }
+                NavigationRegion.PREV_CHAPTER -> activity.tapPreviousChapter()
+                NavigationRegion.NEXT_CHAPTER -> activity.tapNextChapter()
+                NavigationRegion.NONE -> Unit
             }
         }
         // Komiho: 双击缩放时撤销第一击的即时翻页——取消翻页动画并把列表瞬间

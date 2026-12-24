@@ -514,6 +514,14 @@
     <string name="nav_zone_next">Next</string>
     <string name="nav_zone_left">Left</string>
     <string name="nav_zone_right">Right</string>
+    <string name="nav_zone_none">None</string>
+    <string name="tap_zone_customize">Customize tap zones</string>
+    <string name="tap_zone_customize_summary">Assign an action to each region of the current tap zone layout</string>
+    <string name="tap_zone_customize_title">Customize tap zones</string>
+    <string name="tap_zone_customize_hint">Tap a region in the preview, then choose its action below.</string>
+    <string name="tap_zone_region">Region %1$d</string>
+    <string name="tap_zone_background">Other areas</string>
+    <string name="tap_zone_reset">Reset</string>
     <string name="left_to_right_viewer">Paged (left to right)</string>
     <string name="right_to_left_viewer">Paged (right to left)</string>
     <string name="vertical_viewer">Paged (vertical)</string>

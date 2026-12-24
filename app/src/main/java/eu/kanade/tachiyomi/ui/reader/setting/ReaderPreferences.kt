@@ -307,6 +307,17 @@ class ReaderPreferences(
         TappingInvertMode.NONE,
     )
 
+    // Komiho: 自定义点击区域动作（按点击模式 + 区域下标覆盖默认动作，编码见 TapZoneOverrides）。
+    val pagerTapZoneOverrides: Preference<Set<String>> = preferenceStore.getStringSet(
+        "reader_tap_zone_overrides_pager",
+        emptySet(),
+    )
+
+    val webtoonTapZoneOverrides: Preference<Set<String>> = preferenceStore.getStringSet(
+        "reader_tap_zone_overrides_webtoon",
+        emptySet(),
+    )
+
     // MihonSY -->
     val webtoonTapScrollDistance: Preference<Int> = preferenceStore.getInt(
         "webtoon_tap_scroll_distance",

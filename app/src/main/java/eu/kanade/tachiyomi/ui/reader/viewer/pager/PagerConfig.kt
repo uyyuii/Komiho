@@ -219,6 +219,9 @@ class PagerConfig(
         readerPreferences.landscapeZoom
             .register({ landscapeZoom = it }, { imagePropertyChangedListener?.invoke() })
 
+        readerPreferences.pagerTapZoneOverrides
+            .register({ tapZoneOverrides = it }, { applyTapZoneOverrides() })
+
         readerPreferences.navigationModePager
             .register({ navigationMode = it }, { updateNavigation(navigationMode) })
 
@@ -371,6 +374,13 @@ class PagerConfig(
         }
     }
 
+    private var tapZoneOverrides: Set<String> = emptySet()
+
+    private fun applyTapZoneOverrides() {
+        navigator.applyOverrides(navigationMode, tapZoneOverrides)
+        navigationModeChangedListener?.invoke()
+    }
+
     override fun updateNavigation(navigationMode: Int) {
         navigator = when (navigationMode) {
             0 -> defaultNavigation()
@@ -381,6 +391,7 @@ class PagerConfig(
             5 -> DisabledNavigation()
             else -> defaultNavigation()
         }
+        navigator.applyOverrides(navigationMode, tapZoneOverrides)
         navigationModeChangedListener?.invoke()
     }
 

@@ -1,5 +1,12 @@
 # Komiho Changelog
 
+## v1.9.17 (2026-12-24)
+
+- Fixed accidental tap detection in webtoon mode: the immediate-tap check now uses the RecyclerView touchSlop and tracks the maximum movement over the whole gesture; once the gesture scrolls or uses multiple pointers, releasing never dispatches a tap — fixing the menu popping up while swiping with tap zones set to Disabled and the page jump when tap zones are set to Left/Right
+- Fixed tap-to-turn and manual scrolling fighting each other: starting a finger drag immediately cancels the tap-scroll animation, and tap-to-turn stops any leftover fling before starting
+- Added customizable tap zone actions: for each tap zone layout (Default / L shaped / Kindlish / Edge / Right and left / Disabled), every region can be assigned its own action — Menu, Previous page, Next page, Left, Right, Previous chapter, Next chapter or None; paged and webtoon modes keep separate settings
+- Added a visual zone preview and editor in Settings → Reader and in the in-reader Reading mode page (select regions, reset to defaults); behavior is unchanged until customized, and tapping still toggles the menu in Disabled mode by default
+
 ## v1.9.16 (2026-12-24)
 
 - Fixed folder card subtitles to show how many subfolders it contains (or how many books when there are no subfolders, counted from visited-directory cache only), instead of showing the reading page of a book inside; individual books still show "current page/total pages"

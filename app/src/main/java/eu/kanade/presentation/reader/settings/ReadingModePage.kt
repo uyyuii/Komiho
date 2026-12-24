@@ -31,6 +31,7 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
 

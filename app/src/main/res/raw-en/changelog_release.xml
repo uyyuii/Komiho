@@ -6,6 +6,12 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.15" changeDate="December 24, 2026">
+        <changelogtext>[b]Komiho 1.9.15[/b]</changelogtext>
+        <changelogtext>[b]Added[/b] Folder cover mosaics (up to 4 tiles): prefer the most recently read books in the folder, fill remaining tiles with sorted subfolder covers, and default to the first sorted book cover for book-only folders without reading history</changelogtext>
+        <changelogtext>[b]Improved[/b] Visited (cached) folders keep showing subfolder/book covers after returning instead of a bare folder icon; source root cards also show cover mosaics</changelogtext>
+        <changelogtext>[b]Improved[/b] Folder cover mosaics follow the active sort order (re-resolved from cache only, no network re-listing); covers and counts still use only history and visited-directory caches without prefetching</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.14" changeDate="December 23, 2026">
         <changelogtext>[b]Komiho 1.9.14[/b]</changelogtext>
         <changelogtext>[b]Refactored[/b] Shelf into source root cards leading to multi-level folder navigation: local / WebDAV / SMB / 115 each appear as a root card listing all books and subfolders</changelogtext>

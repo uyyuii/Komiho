@@ -27,6 +27,7 @@ import tachiyomi.source.local.io.LocalSourceFileSystem
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /** 书架目录树里的来源类型（每个来源 = 首页一张大文件夹卡片）。 */
 enum class ShelfSourceKind(val label: String) {
@@ -50,12 +51,17 @@ data class ShelfSourceInfo(
     val urlOwnerId: String = "",
 )
 
-/** 目录里的一个子文件夹（含历史叠加出的已读统计与封面）。 */
+/** 目录里的一个子文件夹（含历史叠加出的已读统计与封面拼贴）。 */
 data class ShelfTreeFolder(
     val sourceKey: String,
     val locator: String,
     val name: String,
-    val coverModel: Any? = null,
+    /**
+     * 文件夹封面拼贴（0–4 张，1.9.15 起支持多张）：
+     * 优先子树最近阅读的书封面；不足时按当前排序补子文件夹封面；纯书目录没有在读书时取第一本书封面。
+     * 仅使用历史叠加与已访问过的目录缓存（只读），不新读目录/不下载封面。
+     */
+    val coverModels: List<Any> = emptyList(),
     val readCount: Int = 0,
     /** 仅当该文件夹的目录列表之前被访问过（有缓存）时才有值，不预取。 */
     val totalCount: Int? = null,
@@ -149,6 +155,8 @@ data class ShelfOverlayEntry(
 /** 历史叠加索引：按章节 URL 与各来源目录前缀查阅读状态/最近阅读。 */
 class ShelfOverlayIndex internal constructor(private val allEntries: List<ShelfOverlayEntry>) {
     private val byUrl: Map<String, ShelfOverlayEntry> = allEntries.associateBy { it.overlay.chapterUrl }
+    private val statsCache = ConcurrentHashMap<String, ShelfFolderReadStats>()
+    private val recentCache = ConcurrentHashMap<String, List<ShelfBookOverlay>>()
 
     val lastRead: ShelfBookOverlay? = allEntries
         .filter { it.overlay.readAt > 0L }
@@ -172,15 +180,43 @@ class ShelfOverlayIndex internal constructor(private val allEntries: List<ShelfO
     }
 
     fun folderStats(source: ShelfSourceInfo, locator: String): ShelfFolderReadStats {
+        val cacheKey = "${source.key}|$locator"
+        statsCache[cacheKey]?.let { return it }
         val matched = allEntries.filter { matchesFolder(it, source, locator) }
-        if (matched.isEmpty()) return ShelfFolderReadStats(0, 0L, null)
-        val latest = matched.filter { it.overlay.readAt > 0L }.maxByOrNull { it.overlay.readAt }?.overlay
-            ?: matched.maxByOrNull { it.overlay.addedAt }?.overlay?.takeIf { it.readAt > 0L }
-        return ShelfFolderReadStats(
-            readCount = matched.size,
-            lastReadAt = matched.maxOfOrNull { it.overlay.readAt } ?: 0L,
-            latest = latest,
-        )
+        val value = if (matched.isEmpty()) {
+            ShelfFolderReadStats(0, 0L, null)
+        } else {
+            val latest = matched.filter { it.overlay.readAt > 0L }.maxByOrNull { it.overlay.readAt }?.overlay
+                ?: matched.maxByOrNull { it.overlay.addedAt }?.overlay?.takeIf { it.readAt > 0L }
+            ShelfFolderReadStats(
+                readCount = matched.size,
+                lastReadAt = matched.maxOfOrNull { it.overlay.readAt } ?: 0L,
+                latest = latest,
+            )
+        }
+        synchronized(statsCache) {
+            return statsCache.getOrPut(cacheKey) { value }
+        }
+    }
+
+    /** 文件夹（含子目录）内最近阅读过的条目，按 readAt 倒序；115 只按直接父目录匹配。 */
+    fun recentOverlaysInFolder(
+        source: ShelfSourceInfo,
+        locator: String,
+        limit: Int = 4,
+    ): List<ShelfBookOverlay> {
+        val cacheKey = "${source.key}|$locator|$limit"
+        recentCache[cacheKey]?.let { return it }
+        val value = allEntries.asSequence()
+            .filter { it.overlay.readAt > 0L && matchesFolder(it, source, locator) }
+            .sortedByDescending { it.overlay.readAt }
+            .map { it.overlay }
+            .distinctBy { it.chapterUrl }
+            .take(limit)
+            .toList()
+        synchronized(recentCache) {
+            return recentCache.getOrPut(cacheKey) { value }
+        }
     }
 
     private fun matchesFolder(e: ShelfOverlayEntry, source: ShelfSourceInfo, locator: String): Boolean {
@@ -276,6 +312,9 @@ fun shelfPageLabel(lastPageRead: Long, totalPages: Int): String? =
     if (totalPages > 0) "${lastPageRead + 1}/$totalPages 页"
     else if (lastPageRead > 0) "已读第 ${lastPageRead + 1} 页"
     else null
+
+private const val FOLDER_COVER_LIMIT = 4
+private const val FOLDER_COVER_MAX_DEPTH = 2
 
 private val LOCAL_BOOK_EXTS = setOf(
     "zip", "cbz", "rar", "cbr", "7z", "cb7", "tar", "cbt", "epub", "pdf", "mobi", "azw3", "azw",
@@ -410,9 +449,10 @@ object ShelfTreeRepository {
         source: ShelfSourceInfo,
         locator: String,
         overlay: ShelfOverlayIndex,
+        spec: ShelfSortSpec,
     ): ShelfDirContent? {
         val raw = ShelfTreeCache.peek(context, ShelfTreeCache.key(source.key, locator)) ?: return null
-        return runCatching { resolveDirectory(context, source, locator, raw, overlay) }.getOrNull()
+        return runCatching { resolveDirectory(context, source, locator, raw, overlay, spec) }.getOrNull()
     }
 
     /** 用已有原始条目重新解析（封面刷新等场景，不触网）。 */
@@ -422,7 +462,8 @@ object ShelfTreeRepository {
         locator: String,
         raw: List<ShelfRawEntry>,
         overlay: ShelfOverlayIndex,
-    ): ShelfDirContent = resolveDirectory(context, source, locator, raw, overlay)
+        spec: ShelfSortSpec,
+    ): ShelfDirContent = resolveDirectory(context, source, locator, raw, overlay, spec)
 
     /** 从来源列当前层并写缓存，然后叠加历史与已有封面缓存。失败抛异常。 */
     suspend fun refreshDirectory(
@@ -430,11 +471,21 @@ object ShelfTreeRepository {
         source: ShelfSourceInfo,
         locator: String,
         overlay: ShelfOverlayIndex,
+        spec: ShelfSortSpec,
     ): ShelfDirContent {
         val raw = listRawEntries(source, locator)
         ShelfTreeCache.put(context, ShelfTreeCache.key(source.key, locator), raw)
-        return withContext(Dispatchers.Default) { resolveDirectory(context, source, locator, raw, overlay) }
+        return withContext(Dispatchers.Default) { resolveDirectory(context, source, locator, raw, overlay, spec) }
     }
+
+    /** 来源根卡片等场景：只用历史与已访问过的目录缓存算文件夹封面拼贴，不新读目录。 */
+    fun peekFolderCovers(
+        context: Context,
+        source: ShelfSourceInfo,
+        locator: String,
+        overlay: ShelfOverlayIndex,
+        spec: ShelfSortSpec,
+    ): List<Any> = folderCoverModels(context, source, locator, overlay, spec, 0)
 
     private suspend fun listRawEntries(source: ShelfSourceInfo, locator: String): List<ShelfRawEntry> =
         withContext(Dispatchers.IO) {
@@ -541,28 +592,12 @@ object ShelfTreeRepository {
         locator: String,
         raw: List<ShelfRawEntry>,
         overlay: ShelfOverlayIndex,
+        spec: ShelfSortSpec,
     ): ShelfDirContent {
         val parentName = dirDisplayName(source, locator)
         val folders = raw.filter { it.isDir }.map { e ->
-            val stats = overlay.folderStats(source, e.locator)
-            val childKey = ShelfTreeCache.key(source.key, e.locator)
-            val cachedKids = ShelfTreeCache.peek(context, childKey)
-            val total = cachedKids?.let { countReadableBooks(it) }
-            val childAdded = cachedKids?.maxOfOrNull { child ->
-                entryAddedAt(source, e.locator, child)
-            } ?: 0L
-            val latest = stats.latest
-            ShelfTreeFolder(
-                sourceKey = source.key,
-                locator = e.locator,
-                name = e.name,
-                coverModel = latest?.let { coverModelForOverlay(context, it) },
-                readCount = stats.readCount,
-                totalCount = total,
-                lastReadAt = stats.lastReadAt,
-                addedAt = maxOf(e.mtime, childAdded),
-                latestBookName = latest?.rep?.chapterName?.takeIf { it.isNotBlank() },
-                latestPageLabel = latest?.let { shelfPageLabel(it.rep.lastPageRead, it.totalPages) },
+            baseTreeFolder(context, source, e, overlay).copy(
+                coverModels = folderCoverModels(context, source, e.locator, overlay, spec, 0),
             )
         }
         val books = mutableListOf<ShelfTreeBook>()
@@ -578,6 +613,121 @@ object ShelfTreeRepository {
             }
         }
         return ShelfDirContent(folders = folders, books = books)
+    }
+
+    private fun baseTreeFolder(
+        context: Context,
+        source: ShelfSourceInfo,
+        e: ShelfRawEntry,
+        overlay: ShelfOverlayIndex,
+    ): ShelfTreeFolder {
+        val stats = overlay.folderStats(source, e.locator)
+        val childKey = ShelfTreeCache.key(source.key, e.locator)
+        val cachedKids = ShelfTreeCache.peek(context, childKey)
+        val total = cachedKids?.let { countReadableBooks(it) }
+        val childAdded = cachedKids?.maxOfOrNull { child ->
+            entryAddedAt(source, e.locator, child)
+        } ?: 0L
+        val latest = stats.latest
+        return ShelfTreeFolder(
+            sourceKey = source.key,
+            locator = e.locator,
+            name = e.name,
+            coverModels = emptyList(),
+            readCount = stats.readCount,
+            totalCount = total,
+            lastReadAt = stats.lastReadAt,
+            addedAt = maxOf(e.mtime, childAdded),
+            latestBookName = latest?.rep?.chapterName?.takeIf { it.isNotBlank() },
+            latestPageLabel = latest?.let { shelfPageLabel(it.rep.lastPageRead, it.totalPages) },
+        )
+    }
+
+    /**
+     * 1.9.15：文件夹封面拼贴（最多 4 张；只读历史叠加与已访问过的目录缓存，不新读目录/不下载封面）。
+     * 1) 子树最近阅读过的书封面（按 readAt 倒序，最多 4 张）；
+     * 2) 不足 4 张时，按当前排序取已缓存子项里靠前的子文件夹主封面补齐（子文件夹不足 4 个时有几个显示几个）；
+     * 3) 纯书目录：有在读书时显示其封面；没有在读书时默认排序第一本书的封面。
+     */
+    private fun folderCoverModels(
+        context: Context,
+        source: ShelfSourceInfo,
+        locator: String,
+        overlay: ShelfOverlayIndex,
+        spec: ShelfSortSpec,
+        depth: Int,
+    ): List<Any> {
+        val covers = mutableListOf<Any>()
+        fun add(model: Any?) {
+            if (model == null || covers.size >= FOLDER_COVER_LIMIT) return
+            if (covers.none { it == model }) covers += model
+        }
+
+        // 1) 最近阅读过的书封面（子树历史叠加）。
+        val recent = overlay.recentOverlaysInFolder(source, locator, FOLDER_COVER_LIMIT)
+        recent.forEach { ov ->
+            if (covers.size < FOLDER_COVER_LIMIT) add(coverModelForOverlay(context, ov))
+        }
+        if (covers.size >= FOLDER_COVER_LIMIT) return covers
+        if (depth > FOLDER_COVER_MAX_DEPTH) return covers
+
+        // 2) 仅用已访问过的目录缓存补足（未访问过的子目录保持不预取）。
+        val raw = ShelfTreeCache.peek(context, ShelfTreeCache.key(source.key, locator)) ?: return covers
+        val dirEntries = raw.filter { it.isDir }
+        val bookEntries = raw.filter { !it.isDir && it.isArchive }
+        val imageEntries = if (source.kind == ShelfSourceKind.CLOUD115) {
+            emptyList()
+        } else {
+            raw.filter { !it.isDir && it.isImage }
+        }
+
+        if (dirEntries.isNotEmpty()) {
+            val orderedFolders = sortShelfFolders(
+                dirEntries.map { baseTreeFolder(context, source, it, overlay) },
+                spec,
+            )
+            for (folder in orderedFolders) {
+                if (covers.size >= FOLDER_COVER_LIMIT) break
+                val sub = folderCoverModels(context, source, folder.locator, overlay, spec, depth + 1)
+                add(sub.firstOrNull())
+            }
+            if (covers.isEmpty()) {
+                // 子文件夹都还没有封面缓存时，回退到本层排序第一本有封面的书，避免只剩文件夹图标。
+                add(firstSortedBookCover(context, source, locator, bookEntries, imageEntries, overlay, spec))
+            }
+            return covers
+        }
+
+        // 3) 纯书目录：有在读书时用其封面（不足 4 张也不拿未读书硬凑）；没有在读书时默认第一本书封面。
+        if (recent.isEmpty() || covers.isEmpty()) {
+            add(firstSortedBookCover(context, source, locator, bookEntries, imageEntries, overlay, spec))
+        }
+        return covers
+    }
+
+    private fun firstSortedBookCover(
+        context: Context,
+        source: ShelfSourceInfo,
+        locator: String,
+        bookEntries: List<ShelfRawEntry>,
+        imageEntries: List<ShelfRawEntry>,
+        overlay: ShelfOverlayIndex,
+        spec: ShelfSortSpec,
+    ): Any? {
+        val dirName = dirDisplayName(source, locator)
+        val books = mutableListOf<ShelfTreeBook>()
+        bookEntries.forEach { e ->
+            buildTreeBook(context, source, locator, e, overlay, dirName)?.let { b ->
+                if (!ShelfPreferences.isHidden(b.chapterUrl)) books += b
+            }
+        }
+        if (imageEntries.isNotEmpty()) {
+            buildImageBundle(context, source, locator, imageEntries, overlay, dirName)?.let { b ->
+                if (!ShelfPreferences.isHidden(b.chapterUrl)) books += b
+            }
+        }
+        if (books.isEmpty()) return null
+        return sortShelfBooks(books, spec).firstOrNull { it.coverModel != null }?.coverModel
     }
 
     private fun buildTreeBook(

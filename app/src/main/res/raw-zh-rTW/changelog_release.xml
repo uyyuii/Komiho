@@ -5,6 +5,12 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.15" changeDate="December 24,2026">
+        <changelogtext>[b]Komiho 1.9.15[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 資料夾封面拼貼（最多 4 張）：優先顯示資料夾內最近閱讀過的書封面，不足 4 張時按目前排序以子資料夾封面補齊；純書目錄沒有在讀紀錄時預設顯示第一本書封面</changelogtext>
+        <changelogtext>[b]優化[/b] 造訪過（已快取）的資料夾返回後即使沒有閱讀紀錄也會顯示子資料夾 / 書籍封面，不再只剩資料夾圖示；來源根卡片同樣顯示封面拼貼</changelogtext>
+        <changelogtext>[b]優化[/b] 資料夾封面拼貼隨目前排序即時更新（只用快取重新解析，不重新聯網列目錄）；封面與計數仍僅使用歷史與已造訪目錄快取，不預取</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.14" changeDate="December 23,2026">
         <changelogtext>[b]Komiho 1.9.14[/b]</changelogtext>
         <changelogtext>[b]重構[/b] 書架改為「來源根卡片 → 多層資料夾導覽」：本機 / WebDAV / SMB / 115 各為來源根卡片，直接顯示來源目錄裡的全部書籍與子資料夾</changelogtext>

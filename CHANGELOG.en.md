@@ -1,5 +1,11 @@
 # Komiho Changelog
 
+## v1.9.15 (2026-12-24)
+
+- Added folder cover mosaics (up to 4 tiles): shows the most recently read books in the folder first, fills remaining tiles with sorted subfolder covers, and falls back to the first sorted book's cover for book-only folders without reading history
+- Updated visited (cached) folders to keep showing their subfolder/book covers after returning instead of a bare folder icon; source root cards also show cover mosaics
+- Updated folder cover mosaics to follow the active sort order (re-resolved from cache only, no network re-listing); covers and counts still rely only on history and visited-directory caches without prefetching
+
 ## v1.9.14 (2026-12-23)
 
 - Refactored the shelf into "source root cards -> multi-level folder navigation": local / WebDAV / SMB / 115 each appear as a root card, and the shelf lists all books and subfolders in the source directory

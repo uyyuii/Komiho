@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -60,6 +61,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -84,6 +86,8 @@ import app.mihonsy.komga.data.sortShelfFolders
 import app.mihonsy.komga.data.cloud115.Cloud115CoverCache
 import app.mihonsy.komga.data.smb.SmbCoverCache
 import app.mihonsy.komga.data.webdav.WebDavCoverCache
+import coil3.compose.SubcomposeAsyncImage
+import coil3.request.ImageRequest
 import eu.kanade.tachiyomi.data.coil.LocalCoverData
 import eu.kanade.tachiyomi.data.coil.LocalCoverFetcher
 import kotlinx.coroutines.CancellationException
@@ -205,6 +209,7 @@ internal fun ShelfTreeTab(
     var gridSettings by remember { mutableStateOf(false) }
     var bookMenu by remember { mutableStateOf<ShelfTreeBook?>(null) }
     var infoBook by remember { mutableStateOf<ShelfTreeBook?>(null) }
+    var rootCovers by remember { mutableStateOf<Map<String, List<Any>>>(emptyMap()) }
 
     val viewMode by remember { ShelfPreferences.viewMode }.changes()
         .collectAsState(ShelfPreferences.viewMode.get())
@@ -218,6 +223,7 @@ internal fun ShelfTreeTab(
         .collectAsState(ShelfPreferences.treeSortDesc.get())
     val prefetchEnabled by remember { ShelfPreferences.treePrefetch }.changes()
         .collectAsState(ShelfPreferences.treePrefetch.get())
+    val spec = remember(sortKey, sortDesc) { ShelfSortSpec(sortKey, sortDesc) }
 
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     val gridCoverHeight = if (rows > 0) {
@@ -287,7 +293,7 @@ internal fun ShelfTreeTab(
         if (loadedDirKey != dirKey) {
             val cached = try {
                 withContext(Dispatchers.IO) {
-                    ShelfTreeRepository.peekCachedDirectory(context, src, crumb.locator, overlay)
+                    ShelfTreeRepository.peekCachedDirectory(context, src, crumb.locator, overlay, spec)
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -303,7 +309,7 @@ internal fun ShelfTreeTab(
         dirError = null
         try {
             val resolved = withContext(Dispatchers.IO) {
-                ShelfTreeRepository.refreshDirectory(context, src, crumb.locator, overlay)
+                ShelfTreeRepository.refreshDirectory(context, src, crumb.locator, overlay, spec)
             }
             content = resolved
             loadedDirKey = dirKey
@@ -324,9 +330,24 @@ internal fun ShelfTreeTab(
         }
     }
 
+    // 排序切换时只用缓存按新排序重解析当前层（不重新列目录/不联网），让文件夹封面顺序跟着排序更新。
+    LaunchedEffect(dirKey, spec) {
+        val crumb = top ?: return@LaunchedEffect
+        val src = sources.firstOrNull { it.key == crumb.sourceKey } ?: return@LaunchedEffect
+        if (loadedDirKey != dirKey) return@LaunchedEffect
+        val resolved = withContext(Dispatchers.IO) {
+            runCatching {
+                ShelfTreeRepository.peekCachedDirectory(context, src, crumb.locator, overlay, spec)
+            }.getOrNull()
+        } ?: return@LaunchedEffect
+        if (trail.lastOrNull()?.let { it.sourceKey == crumb.sourceKey && it.locator == crumb.locator } == true) {
+            content = resolved
+        }
+    }
+
     // 可选的限流预取：仅当用户在菜单里显式开启，且只预取当前层前 8 个子目录（串行 + 间隔）。
     val prefetchSig = currentContent?.folders?.take(8)?.joinToString("|") { it.locator }.orEmpty()
-    LaunchedEffect(dirKey, prefetchEnabled, prefetchSig, overlay) {
+    LaunchedEffect(dirKey, prefetchEnabled, prefetchSig, overlay, spec) {
         if (!prefetchEnabled || dirKey == null) return@LaunchedEffect
         val crumb = top ?: return@LaunchedEffect
         val src = sources.firstOrNull { it.key == crumb.sourceKey } ?: return@LaunchedEffect
@@ -337,11 +358,11 @@ internal fun ShelfTreeTab(
             if (ShelfTreeCache.peek(context, ShelfTreeCache.key(src.key, folder.locator)) != null) continue
             try {
                 withContext(Dispatchers.IO) {
-                    ShelfTreeRepository.refreshDirectory(context, src, folder.locator, overlay)
+                    ShelfTreeRepository.refreshDirectory(context, src, folder.locator, overlay, spec)
                 }
                 // 子目录有缓存了：纯缓存重解析当前层，让它的计数/封面立刻出现。
                 val parentResolved = withContext(Dispatchers.IO) {
-                    ShelfTreeRepository.peekCachedDirectory(context, src, crumb.locator, overlay)
+                    ShelfTreeRepository.peekCachedDirectory(context, src, crumb.locator, overlay, spec)
                 }
                 if (parentResolved != null &&
                     trail.lastOrNull()?.let { it.sourceKey == crumb.sourceKey && it.locator == crumb.locator } == true
@@ -434,6 +455,16 @@ internal fun ShelfTreeTab(
             }
 
             val q = query.trim()
+            // 来源根卡片的封面拼贴：只用历史叠加与访问过的根目录缓存（不新读目录）。
+            LaunchedEffect(sources, overlay, spec) {
+                rootCovers = withContext(Dispatchers.IO) {
+                    sources.associate { src ->
+                        src.key to runCatching {
+                            ShelfTreeRepository.peekFolderCovers(context, src, src.rootLocator, overlay, spec)
+                        }.getOrDefault(emptyList())
+                    }
+                }
+            }
             val rootSources = remember(sources, overlay, q) {
                 sources
                     .filter {
@@ -476,6 +507,7 @@ internal fun ShelfTreeTab(
                         items(rootSources, key = { "src:${it.key}" }) { src ->
                             SourceRootCard(
                                 source = src,
+                                covers = rootCovers[src.key].orEmpty(),
                                 statsText = buildString {
                                     val stats = overlay.sourceStats(src)
                                     append(if (stats.readCount > 0) "已读 ${stats.readCount} 本" else "未读")
@@ -525,7 +557,6 @@ internal fun ShelfTreeTab(
     val srcInfo = sources.firstOrNull { it.key == crumb.sourceKey }
     val folders = currentContent?.folders.orEmpty()
     val books = currentContent?.books.orEmpty()
-    val spec = ShelfSortSpec(sortKey, sortDesc)
     val q = query.trim()
     val sortedFolders = remember(folders, spec, q) {
         val list = if (q.isBlank()) folders else folders.filter { it.name.contains(q, true) }
@@ -982,6 +1013,7 @@ private fun sourceIcon(kind: ShelfSourceKind): ImageVector = when (kind) {
 @Composable
 private fun SourceRootCard(
     source: ShelfSourceInfo,
+    covers: List<Any>,
     statsText: String,
     onClick: () -> Unit,
 ) {
@@ -993,18 +1025,25 @@ private fun SourceRootCard(
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(46.dp),
-                ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            sourceIcon(source.kind),
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
+                if (covers.isNotEmpty()) {
+                    FolderCoverMosaic(
+                        models = covers,
+                        modifier = Modifier.size(46.dp),
+                    )
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(46.dp),
+                    ) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                sourceIcon(source.kind),
+                                contentDescription = null,
+                                modifier = Modifier.size(24.dp),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.width(10.dp))
@@ -1036,17 +1075,74 @@ private fun SourceRootCard(
     }
 }
 
-/** 文件夹封面：有缓存封面用单图，否则文件夹图标；左上角带角标（已读/总数 或 总本数）。 */
+/** 文件夹封面拼贴：1 张满铺 / 2 张左右 / 3 张左一右二 / 4 张 2×2。 */
+@Composable
+private fun FolderCoverMosaic(
+    models: List<Any>,
+    modifier: Modifier,
+) {
+    val shown = models.take(4)
+    Box(modifier.clip(RoundedCornerShape(6.dp))) {
+        when (shown.size) {
+            1 -> MosaicCoverCell(shown[0], Modifier.fillMaxSize())
+            2 -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                MosaicCoverCell(shown[0], Modifier.weight(1f).fillMaxHeight())
+                MosaicCoverCell(shown[1], Modifier.weight(1f).fillMaxHeight())
+            }
+            3 -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                MosaicCoverCell(shown[0], Modifier.weight(1f).fillMaxHeight())
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    MosaicCoverCell(shown[1], Modifier.weight(1f).fillMaxWidth())
+                    MosaicCoverCell(shown[2], Modifier.weight(1f).fillMaxWidth())
+                }
+            }
+            else -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    MosaicCoverCell(shown[0], Modifier.weight(1f).fillMaxHeight())
+                    MosaicCoverCell(shown[1], Modifier.weight(1f).fillMaxHeight())
+                }
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    MosaicCoverCell(shown[2], Modifier.weight(1f).fillMaxHeight())
+                    MosaicCoverCell(shown[3], Modifier.weight(1f).fillMaxHeight())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MosaicCoverCell(model: Any, modifier: Modifier) {
+    Surface(modifier = modifier, color = MaterialTheme.colorScheme.surfaceVariant) {
+        SubcomposeAsyncImage(
+            model = ImageRequest.Builder(LocalContext.current).data(model).build(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+            error = {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.Image,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+        )
+    }
+}
+
+/** 文件夹封面：有封面拼贴（最多 4 张）用拼贴，否则文件夹图标；左上角带角标（已读/总数 或 总本数）。 */
 @Composable
 private fun TreeFolderArt(
-    model: Any?,
+    models: List<Any>,
     modifier: Modifier,
     iconSize: Dp = 36.dp,
     badge: String? = null,
 ) {
     Box(modifier) {
-        if (model != null) {
-            ShelfCover(model, Modifier.fillMaxSize())
+        if (models.isNotEmpty()) {
+            FolderCoverMosaic(models, Modifier.fillMaxSize())
         } else {
             Surface(
                 modifier = Modifier.fillMaxSize(),
@@ -1101,7 +1197,7 @@ private fun TreeFolderCard(
         Modifier.fillMaxWidth().combinedClickable(onClick = onClick).padding(6.dp),
     ) {
         TreeFolderArt(
-            model = folder.coverModel,
+            models = folder.coverModels,
             modifier = Modifier.fillMaxWidth().height(coverHeight),
             badge = folder.statsLabel,
         )
@@ -1133,7 +1229,7 @@ private fun TreeFolderRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TreeFolderArt(
-            model = folder.coverModel,
+            models = folder.coverModels,
             modifier = Modifier.size(52.dp, 70.dp),
             iconSize = 28.dp,
         )

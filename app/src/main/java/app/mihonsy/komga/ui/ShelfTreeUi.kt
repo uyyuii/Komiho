@@ -1,8 +1,11 @@
 package app.mihonsy.komga.ui
 
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -102,8 +105,12 @@ import app.mihonsy.komga.data.webdav.WebDavConnectionStore
 import app.mihonsy.komga.data.webdav.WebDavCoverCache
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
+import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.coil.LocalCoverData
 import eu.kanade.tachiyomi.data.coil.LocalCoverFetcher
+import tachiyomi.source.local.io.LocalSourceFileSystem
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -225,6 +232,9 @@ internal fun ShelfTreeTab(
     var bookMenu by remember { mutableStateOf<ShelfTreeBook?>(null) }
     var infoBook by remember { mutableStateOf<ShelfTreeBook?>(null) }
     var rootCovers by remember { mutableStateOf<Map<String, List<Any>>>(emptyMap()) }
+    // 1.9.18：WebDAV 封面异步生成完成后（coverTick++）重解析当前层/来源根封面，
+    // 不改目录缓存、不重新 PROPFIND。
+    val webDavCoverTick by WebDavCoverCache.coverTick.collectAsState()
 
     // 1.9.16：来源长按管理 + 本地任意路径添加/编辑。
     var sourceMenuFor by remember { mutableStateOf<ShelfSourceInfo?>(null) }
@@ -356,6 +366,22 @@ internal fun ShelfTreeTab(
         }
     }
 
+    // 1.9.18：WebDAV 封面后台生成完成（coverTick++）后，只用目录缓存重解析当前层，
+    // 让书本封面与文件夹拼贴即时上屏（不重新 PROPFIND）。
+    LaunchedEffect(dirKey, loadedDirKey, overlay, spec, webDavCoverTick) {
+        val crumb = top ?: return@LaunchedEffect
+        if (loadedDirKey != dirKey) return@LaunchedEffect
+        val src = sources.firstOrNull { it.key == crumb.sourceKey } ?: return@LaunchedEffect
+        val resolved = withContext(Dispatchers.IO) {
+            runCatching {
+                ShelfTreeRepository.peekCachedDirectory(context, src, crumb.locator, overlay, spec)
+            }.getOrNull()
+        } ?: return@LaunchedEffect
+        if (trail.lastOrNull()?.let { it.sourceKey == crumb.sourceKey && it.locator == crumb.locator } == true) {
+            content = resolved
+        }
+    }
+
     // 排序切换时只用缓存按新排序重解析当前层（不重新列目录/不联网），让文件夹封面顺序跟着排序更新。
     LaunchedEffect(dirKey, spec) {
         val crumb = top ?: return@LaunchedEffect
@@ -482,8 +508,9 @@ internal fun ShelfTreeTab(
             }
 
             val q = query.trim()
-            // 来源根卡片的封面拼贴：只用历史叠加与访问过的根目录缓存（不新读目录）。
-            LaunchedEffect(sources, overlay, spec) {
+            // 来源根卡片的封面拼贴：历史叠加 + 已访问目录缓存 + WebDAV 目录封面缓存；
+            // 封面生成完成（webDavCoverTick）后重新取一次。
+            LaunchedEffect(sources, overlay, spec, webDavCoverTick) {
                 rootCovers = withContext(Dispatchers.IO) {
                     sources.associate { src ->
                         src.key to runCatching {
@@ -1268,6 +1295,44 @@ private fun LocalPathEditDialog(
     var path by remember(existing) { mutableStateOf(existing?.extraLocalPath.orEmpty()) }
     var title by remember(existing) { mutableStateOf(initialTitle) }
     var error by remember(existing) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val fs = remember { Injekt.get<LocalSourceFileSystem>() }
+    // 1.9.18：本地路径不再只能手填——弹系统目录选择器，选中后解析成真实绝对路径回填。
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            val real = runCatching {
+                UniFile.fromUri(context, uri)?.let { fs.realPathOf(it) }
+            }.getOrNull() ?: runCatching {
+                // 兜底：部分设备的 UniFile 不识别 tree URI，直接按 tree 文档 ID 还原真实路径。
+                val docId = android.provider.DocumentsContract.getTreeDocumentId(uri)
+                val decoded = android.net.Uri.decode(docId)
+                val colon = decoded.indexOf(':')
+                if (colon < 0) {
+                    File(File.separator, decoded).canonicalPath
+                } else {
+                    val volume = decoded.substring(0, colon)
+                    val rel = decoded.substring(colon + 1).trimStart('/')
+                    val root = when (volume) {
+                        "primary", "home" -> android.os.Environment.getExternalStorageDirectory()
+                        else -> File("/storage", volume)
+                    }
+                    File(root, rel).canonicalPath
+                }
+            }.getOrNull()
+            if (!real.isNullOrBlank()) {
+                path = real
+                error = null
+            } else {
+                error = "无法解析所选文件夹的绝对路径，请确认已授予存储访问权限"
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "添加本地路径" else "编辑本地路径") },
@@ -1281,7 +1346,15 @@ private fun LocalPathEditDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    onClick = { runCatching { folderPicker.launch(null) }.onFailure { error = "无法打开系统文件夹选择器" } },
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("选择文件夹")
+                }
+                Spacer(Modifier.height(4.dp))
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -1291,7 +1364,7 @@ private fun LocalPathEditDialog(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "路径指向已存在的文件夹；名称留空时自动使用文件夹名。",
+                    "点「选择文件夹」选取，或直接输入绝对路径；名称留空时自动使用文件夹名。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

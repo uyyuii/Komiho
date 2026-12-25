@@ -431,6 +431,16 @@ class ReaderPreferences(
      */
     val aiAreaDownscaleStrength: Preference<Int> = preferenceStore.getInt("pref_ai_area_downscale_strength", 100)
 
+    /**
+     * Komiho (1.9.18): AI 去网点（保线稿）档位：0=关 1=轻 2=中 3=强，默认 2（中）。
+     *
+     * AI 2x 输出上按「亮度域大窗低通把原稿网点积成灰 + 梯度掩膜保留线稿/文字」去网点
+     * （原生 nativeDescreen，见 MihonSyEnhancer.descreenForAi）。取代旧 [aiAreaDownscale]
+     * 的整幅高斯：后者窗口只盖约 1 个网点周期，网点压不掉、线稿却被糊（真机反馈
+     * 「开关打开后摩尔纹没变、画质还变差」）。变更进 [enhancementCacheKey]。
+     */
+    val aiDescreenLevel: Preference<Int> = preferenceStore.getInt("pref_ai_descreen_level", 2)
+
     // Komiho (2026-10-03): 每个增强方式各自的「最后一次选择」。
     // 一级列表在**非当前方式**的行上也显示它们（此前只显示占位符「—」），这样「切回去会得到
     // 什么」一眼可见。三者与 enhancementMode / aiModelId 相互独立 —— 切换方式不会抹掉别的
@@ -495,7 +505,7 @@ class ReaderPreferences(
         append('|').append(aiTileSize.get())
         append('|').append(denoiseLevel.get())
         append('|').append(if (aiBypassFitGate.get()) 1 else 0)
-        append('|').append(if (aiAreaDownscale.get()) 1 else 0)
+        append('|').append(aiDescreenLevel.get())
         append('|').append(aiAreaDownscaleStrength.get())
         append('|').append(cropBorders.get())
         append('|').append(cropBordersWebtoon.get())
@@ -798,6 +808,16 @@ class ReaderPreferences(
         val AiAreaDownscaleStrengthOptions = listOf(
             100 to MR.strings.ai_area_strength_light,
             150 to MR.strings.ai_area_strength_medium,
+        )
+
+        /**
+         * Komiho (1.9.18): AI 去网点档位（0=关由开关表达；1=轻 2=中 3=强）。
+         * 轻/中/强 的 box 半径与次数见 guided.cpp descreenParams（σ≈2.0 / 2.45 / 3.46）。
+         */
+        val AiDescreenOptions = listOf(
+            1 to MR.strings.ai_descreen_light,
+            2 to MR.strings.ai_descreen_medium,
+            3 to MR.strings.ai_descreen_strong,
         )
 
         /**

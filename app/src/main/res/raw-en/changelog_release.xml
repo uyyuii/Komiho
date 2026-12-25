@@ -6,6 +6,14 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.18" changeDate="December 25, 2026">
+        <changelogtext>[b]Komiho 1.9.18[/b]</changelogtext>
+        <changelogtext>[b]Fixed[/b] Tap zone hint flashing every time the reader opens: it now only appears when "Show tap zones when starting to read" is enabled in settings</changelogtext>
+        <changelogtext>[b]Fixed[/b] Missing WebDAV / SMB folder and book covers: remote covers in the shelf tree are generated on demand again and refresh automatically when ready; WebDAV folders also show their own folder cover</changelogtext>
+        <changelogtext>[b]Fixed[/b] "Add to shelf" from local files having no effect: it now adds the folder as a local-path source and refreshes the shelf immediately; the local path editor gained a system folder picker button</changelogtext>
+        <changelogtext>[b]Added[/b] AI "Descreen (keep line art)": integrates source screentone into flat gray and preserves line art and text with a gradient mask, with Light / Medium / Strong levels (default Medium); replaces the old "Reduce moiré" whole-image blur</changelogtext>
+        <changelogtext>[b]Updated[/b] New app icon (comic speech bubble K over an open book) with a monochrome layer for Android 13 themed icons</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.17" changeDate="December 24, 2026">
         <changelogtext>[b]Komiho 1.9.17[/b]</changelogtext>
         <changelogtext>[b]Fixed[/b] Accidental taps during webtoon swipes: immediate tap detection now matches the RecyclerView touchSlop and tracks the maximum movement of the whole gesture; once the gesture scrolls or uses multiple pointers, releasing never dispatches a tap — fixing the menu opening while swiping in Disabled tap zone mode and the page jump while swiping in Left/Right mode</changelogtext>

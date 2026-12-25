@@ -1,5 +1,13 @@
 # Komiho Changelog
 
+## v1.9.18 (2026-12-25)
+
+- Fixed the tap zone hint flashing every time the reader opens: it now only appears when "Show tap zones when starting to read" is enabled in settings
+- Fixed missing WebDAV / SMB folder and book covers: remote covers in the shelf tree are generated on demand again (refreshing automatically when ready), and WebDAV folders now show their own folder cover
+- Fixed "Add to shelf" from local files having no effect: it now adds the folder as a local-path source and refreshes the shelf immediately; the local path editor gained a system folder picker button
+- Added AI "Descreen (keep line art)": integrates source screentone into flat gray and preserves line art and text with a gradient mask, with Light / Medium / Strong levels (default Medium); replaces the old "Reduce moiré" whole-image blur
+- Updated the app icon (comic speech bubble K over an open book) plus a monochrome layer for Android 13 themed icons
+
 ## v1.9.17 (2026-12-24)
 
 - Fixed accidental tap detection in webtoon mode: the immediate-tap check now uses the RecyclerView touchSlop and tracks the maximum movement over the whole gesture; once the gesture scrolls or uses multiple pointers, releasing never dispatches a tap — fixing the menu popping up while swiping with tap zones set to Disabled and the page jump when tap zones are set to Left/Right

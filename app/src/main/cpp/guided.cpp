@@ -281,3 +281,244 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeGuidedDenoise(JNIEnv *env, j
          static_cast<long long>(ms));
     return outBitmap;
 }
+
+// ============================================================================
+// Komiho (1.9.18): AI 去网点（保线稿）—— nativeDescreen
+//
+// 背景: 原稿自带网点纸；AI 2x 会把网点锐化得更硬，显示缩小后与屏幕像素栅格拍频
+// 出摩尔纹/网点感。上一版「降低摩尔纹」(整幅高斯 σ=0.5~0.75) 的窗口只盖约 1 个网点
+// 周期: 网点压不掉、线稿却被糊 → 越开画质越差。改成本实现:
+//   1) 取亮度 Y，做 passes 次 box 模糊 (σ≈2.0~3.5, 按档位) 得到「网点积分成灰」的 big;
+//   2) 线稿检测: 对 Y 做更狠的低通 E (r=2, 2 次) 后取梯度模 |∇E|。网点在同尺度低通后
+//      基本被抹平 (梯度 <=2)，线稿/文字边缘仍有 15~40 的梯度 → 阈值切出线稿掩膜;
+//   3) 掩膜按档位膨胀 2~4px 再 box 软化，保住线稿本体与抗锯齿边;
+//   4) 合成 out = mask*Y + (1-mask)*big，RGB 三通道同加 delta=(Yout-Y)，色相守恒。
+// 亮度域处理 → 灰度网点整页成立；彩色页只去亮度网点、保留原有色度。
+// 按 64 行 band 处理（带上下 halo），每 worker 仅 ~7 个 W×Hb 平面（≤6MB），内存不随页高增长。
+// 任何失败返回入参 bitmap（Kotlin 侧回落原图），绝不出黑屏/空图。
+// ============================================================================
+namespace {
+
+struct DescreenParams {
+    int r;       // box 半径
+    int passes;  // box 次数
+    int dilate;  // 线稿掩膜膨胀半径
+    float t0;    // 梯度下限（开始保留原像素）
+    float t1;    // 梯度上限（完全保留原像素）
+};
+
+DescreenParams descreenParams(int level) {
+    if (level <= 1) return {2, 2, 2, 7.0f, 18.0f};  // 轻 σ≈2.0
+    if (level == 2) return {2, 3, 3, 6.0f, 16.0f};  // 中 σ≈2.45
+    return {3, 3, 4, 6.0f, 16.0f};                  // 强 σ≈3.46
+}
+
+// 对 in(W×Hb) 做 passes 次半径 r 的 box 模糊，结果写 out。a/b/tmp 为 W×Hb 工作缓冲。
+void descreenBlur(const float *in, float *a, float *b, float *tmp, int W, int Hb, int r,
+                  int passes, float *out) {
+    const size_t n = static_cast<size_t>(W) * Hb;
+    std::memcpy(a, in, n * sizeof(float));
+    float *cur = a;
+    float *nxt = b;
+    for (int i = 0; i < passes; ++i) {
+        boxBlur(cur, nxt, tmp, W, Hb, r);
+        float *t = cur;
+        cur = nxt;
+        nxt = t;
+    }
+    if (cur != out) std::memcpy(out, cur, n * sizeof(float));
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeDescreen(JNIEnv *env, jobject thiz,
+                                                             jobject bitmap, jint level) {
+    if (level <= 0) return bitmap;
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        LOGE("descreen: AndroidBitmap_getInfo failed");
+        return bitmap;
+    }
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
+        LOGE("descreen: unsupported bitmap format %d", info.format);
+        return bitmap;
+    }
+    const int W = static_cast<int>(info.width);
+    const int H = static_cast<int>(info.height);
+    if (W < 64 || H < 64) return bitmap;
+
+    void *pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        LOGE("descreen: lock input failed");
+        return bitmap;
+    }
+    const uint8_t *src = static_cast<const uint8_t *>(pixels);
+    const size_t srcStride = info.stride;
+
+    const auto start = std::chrono::steady_clock::now();
+
+    // 输出位图（与 nativeGuidedDenoise 同款 JNI 流程）。
+    jclass bitmapClass = env->FindClass("android/graphics/Bitmap");
+    if (!bitmapClass) {
+        AndroidBitmap_unlockPixels(env, bitmap);
+        return bitmap;
+    }
+    jmethodID createBitmapMethod = env->GetStaticMethodID(
+        bitmapClass, "createBitmap", "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;");
+    jclass configClass = env->FindClass("android/graphics/Bitmap$Config");
+    if (!createBitmapMethod || !configClass) {
+        AndroidBitmap_unlockPixels(env, bitmap);
+        return bitmap;
+    }
+    jfieldID configField =
+        env->GetStaticFieldID(configClass, "ARGB_8888", "Landroid/graphics/Bitmap$Config;");
+    if (!configField) {
+        AndroidBitmap_unlockPixels(env, bitmap);
+        return bitmap;
+    }
+    jobject config = env->GetStaticObjectField(configClass, configField);
+    jobject outBitmap = env->CallStaticObjectMethod(bitmapClass, createBitmapMethod, W, H, config);
+    if (env->ExceptionCheck() || !outBitmap) {
+        env->ExceptionClear();
+        AndroidBitmap_unlockPixels(env, bitmap);
+        LOGE("descreen: create output bitmap failed");
+        return bitmap;
+    }
+    void *outPixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, outBitmap, &outPixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        AndroidBitmap_unlockPixels(env, bitmap);
+        LOGE("descreen: lock output failed");
+        return bitmap;
+    }
+    uint8_t *dst = static_cast<uint8_t *>(outPixels);
+    AndroidBitmapInfo outInfo;
+    if (AndroidBitmap_getInfo(env, outBitmap, &outInfo) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        AndroidBitmap_unlockPixels(env, bitmap);
+        AndroidBitmap_unlockPixels(env, outBitmap);
+        return bitmap;
+    }
+    const size_t dstStride = outInfo.stride;
+
+    const DescreenParams P = descreenParams(level);
+    const int edgeR = 2;
+    const int edgePasses = 2;
+    // halo: box 模糊支撑 + 梯度取邻(±1) + 膨胀 + 掩膜软化(r=1) 再留 2 行余量。
+    const int halo = std::max(P.r * P.passes, edgeR * edgePasses) + 1 + P.dilate + 1 + 2;
+    const int bandH = 64;
+    const int nBands = (H + bandH - 1) / bandH;
+    int nWorkers = static_cast<int>(std::thread::hardware_concurrency());
+    if (nWorkers <= 0) nWorkers = 1;
+    nWorkers = std::min(nWorkers, 4);
+    nWorkers = std::min(nWorkers, nBands);
+
+    std::atomic<int> nextBand{0};
+    auto worker = [&]() {
+        for (;;) {
+            const int band = nextBand.fetch_add(1);
+            if (band >= nBands) return;
+            const int y0 = band * bandH;
+            const int y1 = std::min(y0 + bandH, H);
+            const int n = y1 - y0;
+            const int e0 = clampi(y0 - halo, 0, H - 1);
+            const int e1 = clampi(y1 + halo - 1, 0, H - 1);
+            const int Hb = e1 - e0 + 1;
+            const int off = y0 - e0;
+            const size_t plane = static_cast<size_t>(W) * Hb;
+
+            std::vector<float> Y(plane), E(plane), big(plane), mask(plane);
+            std::vector<float> a(plane), b(plane), tmp(plane);
+
+            for (int y = 0; y < Hb; ++y) {
+                const uint8_t *row =
+                    src + static_cast<size_t>(clampi(e0 + y, 0, H - 1)) * srcStride;
+                float *yRow = &Y[static_cast<size_t>(y) * W];
+                for (int x = 0; x < W; ++x) {
+                    yRow[x] = 0.299f * row[x * 4 + 0] + 0.587f * row[x * 4 + 1] +
+                              0.114f * row[x * 4 + 2];
+                }
+            }
+
+            // 1) 网点积分低通。
+            descreenBlur(Y.data(), a.data(), b.data(), tmp.data(), W, Hb, P.r, P.passes, big.data());
+            // 2) 线稿检测：更狠的低通 E → 梯度模 → 平滑阈值。
+            descreenBlur(Y.data(), a.data(), b.data(), tmp.data(), W, Hb, edgeR, edgePasses, E.data());
+            for (int y = 0; y < Hb; ++y) {
+                const int ym = clampi(y - 1, 0, Hb - 1);
+                const int yp = clampi(y + 1, 0, Hb - 1);
+                for (int x = 0; x < W; ++x) {
+                    const int xm = clampi(x - 1, 0, W - 1);
+                    const int xp = clampi(x + 1, 0, W - 1);
+                    const float gx = 0.5f * (E[static_cast<size_t>(y) * W + xp] -
+                                             E[static_cast<size_t>(y) * W + xm]);
+                    const float gy = 0.5f * (E[static_cast<size_t>(yp) * W + x] -
+                                             E[static_cast<size_t>(ym) * W + x]);
+                    float g = std::sqrt(gx * gx + gy * gy);
+                    float m = (g - P.t0) / (P.t1 - P.t0);
+                    m = m < 0.0f ? 0.0f : (m > 1.0f ? 1.0f : m);
+                    mask[static_cast<size_t>(y) * W + x] = m * m * (3.0f - 2.0f * m);
+                }
+            }
+            // 3) 掩膜膨胀（可分离最大滤波）→ 保线稿本体与抗锯齿边。
+            const int d = P.dilate;
+            for (int y = 0; y < Hb; ++y) {
+                const float *row = &mask[static_cast<size_t>(y) * W];
+                float *outRow = &a[static_cast<size_t>(y) * W];
+                for (int x = 0; x < W; ++x) {
+                    float mx = 0.0f;
+                    for (int k = -d; k <= d; ++k) {
+                        const float v = row[clampi(x + k, 0, W - 1)];
+                        if (v > mx) mx = v;
+                    }
+                    outRow[x] = mx;
+                }
+            }
+            for (int y = 0; y < Hb; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    float mx = 0.0f;
+                    for (int k = -d; k <= d; ++k) {
+                        const float v = a[static_cast<size_t>(clampi(y + k, 0, Hb - 1)) * W + x];
+                        if (v > mx) mx = v;
+                    }
+                    b[static_cast<size_t>(y) * W + x] = mx;
+                }
+            }
+            // 4) 掩膜软化（r=1 box）→ mask。
+            boxBlur(b.data(), mask.data(), tmp.data(), W, Hb, 1);
+
+            // 5) 合成（只写本 band 的输出行）。
+            for (int y = 0; y < n; ++y) {
+                const int sy = clampi(y0 + y, 0, H - 1);
+                const uint8_t *sRow = src + static_cast<size_t>(sy) * srcStride;
+                uint8_t *dRow = dst + static_cast<size_t>(sy) * dstStride;
+                const size_t eb = static_cast<size_t>(off + y) * W;
+                for (int x = 0; x < W; ++x) {
+                    const size_t i = eb + x;
+                    const float yy = Y[i];
+                    const float m = mask[i];
+                    const float yOut = m * yy + (1.0f - m) * big[i];
+                    const float delta = yOut - yy;
+                    for (int c = 0; c < 3; ++c) {
+                        const float v = static_cast<float>(sRow[x * 4 + c]) + delta;
+                        dRow[x * 4 + c] =
+                            static_cast<uint8_t>(clampi(static_cast<int>(v + 0.5f), 0, 255));
+                    }
+                    dRow[x * 4 + 3] = sRow[x * 4 + 3];
+                }
+            }
+        }
+    };
+    std::vector<std::thread> threads;
+    for (int i = 1; i < nWorkers; ++i) threads.emplace_back(worker);
+    worker();
+    for (auto &th : threads) th.join();
+
+    AndroidBitmap_unlockPixels(env, bitmap);
+    AndroidBitmap_unlockPixels(env, outBitmap);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count();
+    LOGI("descreen level=%d %dx%d %lldms threads=%d", static_cast<int>(level), W, H,
+         static_cast<long long>(ms), nWorkers);
+    return outBitmap;
+}

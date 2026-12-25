@@ -24,11 +24,13 @@ class ReaderNavigationOverlayView(context: Context, attributeSet: AttributeSet) 
     private var navigation: ViewerNavigation? = null
 
     fun setNavigation(navigation: ViewerNavigation, showOnStart: Boolean) {
-        val firstLaunch = this.navigation == null
         this.navigation = navigation
         invalidate()
 
-        if (isVisible || (!showOnStart && firstLaunch) || navigation is DisabledNavigation) {
+        // 1.9.18: 只有「开始阅读时显示点按区域」开启才展示。原判断 `(!showOnStart && firstLaunch)`
+        // 只拦住首次调用；启动过程中 setNavigation 会被再调一次（firstLaunch 变 false），设置关闭
+        // 时仍会误弹出提示，表现为每次进阅读器都短暂出现点按区域。
+        if (isVisible || !showOnStart || navigation is DisabledNavigation) {
             return
         }
 

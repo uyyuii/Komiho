@@ -5,6 +5,14 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.18" changeDate="December 25,2026">
+        <changelogtext>[b]Komiho 1.9.18[/b]</changelogtext>
+        <changelogtext>[b]修復[/b] 每次進入閱讀器都會閃現「點按區域」提示：現在只在設定裡開啟「開始閱讀時顯示點按區域」時才出現，關閉後徹底不再彈出</changelogtext>
+        <changelogtext>[b]修復[/b] WebDAV / SMB 的資料夾與書籍封面不顯示：目錄樹裡的遠端封面恢復按需產生並在完成後自動重新整理，WebDAV 資料夾自身也顯示目錄封面</changelogtext>
+        <changelogtext>[b]修復[/b] 本機檔案「加入書架」後書架看不到：改為寫入書架「本機路徑」來源並立即重新整理；本機路徑編輯新增系統「選擇資料夾」按鈕</changelogtext>
+        <changelogtext>[b]新增[/b] AI「去網點（保線稿）」：在 AI 增強輸出上把原稿網點積成均勻灰，並用梯度遮罩保留線稿與文字，提供輕 / 中 / 強三檔（預設中）；取代原本的「降低摩爾紋」（整幅高斯，壓不掉網點只糊線稿）</changelogtext>
+        <changelogtext>[b]優化[/b] 新應用程式圖示：漫畫氣泡 K + 打開的書，並新增 Android 13 主題圖示單色層</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.17" changeDate="December 24,2026">
         <changelogtext>[b]Komiho 1.9.17[/b]</changelogtext>
         <changelogtext>[b]修復[/b] 條漫模式滑動手勢誤觸點擊：即時點擊判定改為與 RecyclerView 的 touchSlop 對齊，並記錄手勢全過程最大位移；手勢期間一旦產生捲動或出現多指，抬手時絕不派發點擊，解決「點擊區域選關閉時滑動彈出選單」「選左右時滑動觸發翻頁導致畫面跳動」</changelogtext>

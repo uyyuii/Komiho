@@ -233,6 +233,7 @@ import app.mihonsy.komga.data.KomgaDbBridge
 import app.mihonsy.komga.data.KomgaConnection
 import app.mihonsy.komga.data.KomgaPreferences
 import app.mihonsy.komga.data.SourceVisibilityStore
+import app.mihonsy.komga.data.ShelfPreferences
 import app.mihonsy.komga.data.ShelfStore
 import app.mihonsy.komga.data.shelfFolderKey
 // SY --> Komiho: KomgaConnection.displayName()（名称空则回落 host），来源列表按连接展开时用。
@@ -1811,17 +1812,24 @@ private fun KomgaMainScreen(
                                 currentTab = MainTab.Shelf.ordinal
                             },
                             onAddFolderToShelf = { path ->
-                                val target = pendingShelfTargetId
-                                if (target != null) {
-                                    pendingShelfTargetId = null
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            ShelfStore.addMember(target, shelfFolderKey(path))
-                                        }
-                                        Toast.makeText(context, "已加入书架（原目录保留）", Toast.LENGTH_SHORT).show()
+                                // 1.9.18：文件页的「添加至书架」改落到新书架的本地路径来源。
+                                // 旧实现写的是 ShelfStore 成员，但 1.9.14 起书架只展示来源目录树，
+                                // 旧成员键没有入口可见 → 表现为「提示已加入，书架里找不到」。
+                                val norm = runCatching { File(path).canonicalPath }.getOrDefault(path)
+                                scope.launch {
+                                    val existed = withContext(Dispatchers.IO) {
+                                        val already = ShelfPreferences.localExtraPaths().any { it.first == norm }
+                                        if (!already) ShelfPreferences.addLocalExtraPath(norm, "")
+                                        already
                                     }
-                                } else {
-                                    pendingShelfFolder = path
+                                    pendingShelfFolder = null
+                                    pendingShelfTargetId = null
+                                    refreshSignal.update { it + 1 }
+                                    Toast.makeText(
+                                        context,
+                                        if (existed) "该文件夹已在书架中" else "已加入书架（原目录保留）",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 }
                             },
                         )

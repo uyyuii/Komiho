@@ -100,6 +100,13 @@ object MihonSyEnhancer {
     private external fun nativeResample(bitmap: Bitmap, scale: Float, kernel: Int): Bitmap
 
     /**
+     * Komiho (1.9.18): AI 去网点（保线稿）。输入输出同尺寸 ARGB_8888；level 0=关 1=轻 2=中
+     * 3=强。原生实现见 guided.cpp 的 nativeDescreen：亮度域大窗低通把网点积成均匀灰 +
+     * 梯度掩膜保住线稿/文字。任何失败返回入参本身。
+     */
+    private external fun nativeDescreen(bitmap: Bitmap, level: Int): Bitmap
+
+    /**
      * Komiho: AI 2x 回缩到显式目标尺寸（native kernel id 5 高斯，σ = 0.5×[strength]，
      * 支撑窗 3σ —— 缩比 r 下实际积分窗 ≈ 3σ/r 源像素，覆盖网点晶格周期才能积成均匀灰；
      * 上一版软边 box 的 ~1.5px 窗口在 0.655 缩比下只留云纹，已弃）。目标大于源时 native
@@ -367,7 +374,22 @@ object MihonSyEnhancer {
 
             // Komiho: GPU AI upscale (ncnn + Vulkan). Scale is fixed by the model (2x).
             5 -> {
-                enhanceWithGpu(src, preferences, sourceTag, gpuTiming, pageIndex)
+                val upscaled = enhanceWithGpu(src, preferences, sourceTag, gpuTiming, pageIndex)
+                // Komiho (1.9.18): AI 去网点（保线稿）—— 引擎出图之后、capOutputSize 之前。
+                val descreenLevel = preferences.aiDescreenLevel.get()
+                if (upscaled != null && upscaled !== src && !upscaled.isRecycled &&
+                    descreenLevel > 0
+                ) {
+                    val cleaned = descreenForAi(upscaled, descreenLevel, sourceTag)
+                    if (cleaned !== upscaled) {
+                        upscaled.recycle()
+                        cleaned
+                    } else {
+                        upscaled
+                    }
+                } else {
+                    upscaled
+                }
             }
 
             else -> null
@@ -461,6 +483,39 @@ object MihonSyEnhancer {
             out
         } else {
             // 失败：用（可能拷贝过的）原图继续，降噪跳过。
+            argb
+        }
+    }
+
+    /**
+     * Komiho (1.9.18): AI 去网点（保线稿）。
+     *
+     * 原稿自带的网点纸经 AI 2x 会被锐化成更硬的高反差点阵，缩小显示时与屏幕像素栅格
+     * 拍频出摩尔纹/网点感。旧「降低摩尔纹」(整幅高斯 σ=0.5~0.75) 的窗口只盖约 1 个网点
+     * 周期：网点压不掉、线稿却被糊了 → 已废弃。这里改成「大窗低通把网点积成灰 + 梯度
+     * 掩膜保线稿/文字」，只作用在亮度域（RGB 同加 delta，色相守恒）。
+     *
+     * 只在 AI 2x 输出上跑（enhance 的 mode 5 分支）；任何失败原样返回入参，绝不阻断出图。
+     */
+    private fun descreenForAi(input: Bitmap, level: Int, sourceTag: String): Bitmap {
+        val start = SystemClock.uptimeMillis()
+        val argb = ensureArgb(input) ?: return input
+        val out = try {
+            nativeDescreen(argb, level)
+        } catch (t: Throwable) {
+            logcat(LogPriority.WARN, t) { "AI descreen failed; using original" }
+            null
+        }
+        val ms = SystemClock.uptimeMillis() - start
+        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+            "Waifu2xTiming",
+            "descreen=${ms}ms level=$level src=${input.width}x${input.height} " +
+                "from=${sourceTag.ifEmpty { "?" }}",
+        )
+        return if (out != null && out !== argb) {
+            if (argb !== input) argb.recycle()
+            out
+        } else {
             argb
         }
     }
@@ -625,10 +680,9 @@ object MihonSyEnhancer {
                     tag = sourceTag,
                     timing = timing,
                 )?.let { upscaled ->
-                    // Komiho (2026-09-30): AI 2x 结果默认直接交 SSIV 缩放显示（2026-09-26 定稿）。
-                    // 可选开关 [ReaderPreferences.aiAreaDownscale] 开启后，由解码器按视图尺寸
-                    // 走 [areaDownscaleToDisplay] 面积回缩 —— SSIV 对 bitmap 源是整图双线性缩小、
-                    // 无低通，AI 2x 的高频网点会拍频出摩尔纹（回缩在解码器做，因为它持有视图尺寸）。
+                    // Komiho (1.9.18): AI 2x 结果直接交 SSIV 缩放显示；去网点已改在
+                    // enhance() 的 mode 5 分支里做（descreenForAi → nativeDescreen，保线稿），
+                    // 旧的整幅高斯「降低摩尔纹」已废弃（压不掉网点、只糊线稿）。
                     return upscaled
                 }
                 val attemptMs = SystemClock.uptimeMillis() - attemptStart

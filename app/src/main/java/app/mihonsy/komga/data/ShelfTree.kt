@@ -22,6 +22,7 @@ import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.history.model.LocalHistoryItem
 import tachiyomi.domain.history.repository.HistoryRepository
+import tachiyomi.domain.storage.service.StoragePreferences
 import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.io.LocalSourceFileSystem
 import uy.kohesive.injekt.Injekt
@@ -708,7 +709,12 @@ object ShelfTreeRepository {
         if (depth > FOLDER_COVER_MAX_DEPTH) return covers
 
         // 2) 仅用已访问过的目录缓存补足（未访问过的子目录保持不预取）。
-        val raw = ShelfTreeCache.peek(context, ShelfTreeCache.key(source.key, locator)) ?: return covers
+        val raw = ShelfTreeCache.peek(context, ShelfTreeCache.key(source.key, locator)) ?: run {
+            // 1.9.18：WebDAV 文件夹（含来源根）另有自己的目录封面缓存（首个归档/散图首图），
+            // 未访问过/无缓存时回落到它，并顺带触发后台生成（受「显示封面」开关约束）。
+            add(webDavFolderCover(context, source, locator))
+            return covers
+        }
         val dirEntries = raw.filter { it.isDir }
         val bookEntries = raw.filter { !it.isDir && it.isArchive }
         val imageEntries = if (source.kind == ShelfSourceKind.CLOUD115) {
@@ -731,6 +737,9 @@ object ShelfTreeRepository {
                 // 子文件夹都还没有封面缓存时，回退到本层排序第一本有封面的书，避免只剩文件夹图标。
                 add(firstSortedBookCover(context, source, locator, bookEntries, imageEntries, overlay, spec))
             }
+            if (covers.isEmpty()) {
+                add(webDavFolderCover(context, source, locator))
+            }
             return covers
         }
 
@@ -738,7 +747,22 @@ object ShelfTreeRepository {
         if (recent.isEmpty() || covers.isEmpty()) {
             add(firstSortedBookCover(context, source, locator, bookEntries, imageEntries, overlay, spec))
         }
+        if (covers.isEmpty()) {
+            add(webDavFolderCover(context, source, locator))
+        }
         return covers
+    }
+
+    /** WebDAV 文件夹自身封面（目录章节 URL 以尾斜杠标识，由 WebDavCoverCache 取首图）。 */
+    private fun webDavFolderCover(
+        context: Context,
+        source: ShelfSourceInfo,
+        locator: String,
+    ): Any? {
+        if (source.kind != ShelfSourceKind.WEBDAV) return null
+        val dirUrl = locator.trimEnd('/') + "/"
+        val chapterUrl = WebDavConnectionStore.toChapterUrl(source.connId, dirUrl)
+        return remoteCoverDisplay(context, chapterUrl)
     }
 
     private fun firstSortedBookCover(
@@ -796,7 +820,8 @@ object ShelfTreeRepository {
                 localFile,
                 runCatching { localFile.lastModified() ?: mtime }.getOrDefault(mtime),
             )
-            else -> cachedRemoteCover(context, url)
+            // 1.9.18：WebDAV/SMB 书本进入目录即按展示入口取封面（命中缓存直接返回，缺失排队生成）。
+            else -> remoteCoverDisplay(context, url)
         }
         val addedAt = ShelfPreferences.addedAt(url).takeIf { it > 0 } ?: mtime
         val cloudEntry = if (source.kind == ShelfSourceKind.CLOUD115) {
@@ -869,7 +894,9 @@ object ShelfTreeRepository {
                 localDir,
                 runCatching { localDir.lastModified() ?: mtime }.getOrDefault(mtime),
             )
-            else -> cachedRemoteCover(context, chapterUrl)
+            // 1.9.18：远程封面不再只读缓存——交给各来源的展示入口按「显示封面」开关与
+            // 既有并发/限流队列生成，生成完成后 UI 订阅 coverTick 重解析上屏。
+            else -> remoteCoverDisplay(context, chapterUrl)
         }
         val name = "散图 · ${images.size} 张"
         val addedAt = ShelfPreferences.addedAt(chapterUrl).takeIf { it > 0 } ?: mtime
@@ -927,15 +954,15 @@ object ShelfTreeRepository {
         return n
     }
 
-    /** 历史叠加条的封面：只读已有缓存，不触发生成；本地用 LocalCoverData。 */
+    /** 历史叠加条的封面：本地用 LocalCoverData；WebDAV/SMB 走展示入口（缓存命中直接返回，缺失排队生成）。 */
     private fun coverModelForOverlay(context: Context, ov: ShelfBookOverlay): Any? {
         val url = ov.chapterUrl
         return when {
             url.startsWith("webdav:") ->
-                app.mihonsy.komga.data.webdav.WebDavCoverCache.coverCachedOnly(context, url)
+                remoteCoverDisplay(context, url)
                     ?: ov.rep.thumbnailUrl?.takeIf { it.isNotBlank() }
             url.startsWith("smb://") ->
-                app.mihonsy.komga.data.smb.SmbCoverCache.existingCoverFile(context, url)
+                remoteCoverDisplay(context, url)
                     ?: ov.rep.thumbnailUrl?.takeIf { it.isNotBlank() }
             url.startsWith("115://") ->
                 app.mihonsy.komga.data.cloud115.Cloud115CoverCache.coverCachedOnly(context, url)
@@ -952,9 +979,30 @@ object ShelfTreeRepository {
         }
     }
 
-    private fun cachedRemoteCover(context: Context, url: String): Any? = when {
-        url.startsWith("webdav:") -> app.mihonsy.komga.data.webdav.WebDavCoverCache.coverCachedOnly(context, url)
-        url.startsWith("smb://") -> app.mihonsy.komga.data.smb.SmbCoverCache.existingCoverFile(context, url)
+    /**
+     * 1.9.18：远程封面的统一「展示入口」。
+     * - WebDAV：走 [WebDavCoverCache.coverForDisplay]（命中缓存直接给 File；缺失则在既有并发/
+     *   最小间隔/失败退避队列里后台生成，受浏览器「显示封面」开关约束）；
+     * - SMB：已有文件直接用；缺失且开了开关则 generateAsync；115 维持只读缓存（取链配额敏感）。
+     * 生成完成后由 UI 侧 collect coverTick 重新解析当前目录/来源根封面。
+     */
+    private fun remoteCoverDisplay(context: Context, url: String): Any? = when {
+        url.startsWith("webdav:") -> {
+            val enabled = runCatching {
+                Injekt.get<StoragePreferences>().webdavBrowseShowCover.get()
+            }.getOrDefault(false)
+            app.mihonsy.komga.data.webdav.WebDavCoverCache.coverForDisplay(context, url, enabled)
+        }
+        url.startsWith("smb://") -> {
+            val existing = app.mihonsy.komga.data.smb.SmbCoverCache.existingCoverFile(context, url)
+            if (existing == null) {
+                val enabled = runCatching {
+                    Injekt.get<StoragePreferences>().smbBrowseShowCover.get()
+                }.getOrDefault(false)
+                if (enabled) runCatching { app.mihonsy.komga.data.smb.SmbCoverCache.generateAsync(context, url) }
+            }
+            existing
+        }
         url.startsWith("115://") -> app.mihonsy.komga.data.cloud115.Cloud115CoverCache.coverCachedOnly(context, url)
         else -> null
     }

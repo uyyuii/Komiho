@@ -6,6 +6,10 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.22" changeDate="December 25, 2026">
+        <changelogtext>[b]Komiho 1.9.22[/b]</changelogtext>
+        <changelogtext>[b]Reverted[/b] Reverted the descreen feature per request: removed the custom AI "Descreen (keep line art)" added in 1.9.18 along with its 1.9.19–1.9.21 follow-ups, and restored upstream's "Reduce moiré" (AI area downscale + filter strength). The settings entry, defaults and native implementation now match upstream, and the blurring issue from the previously enabled toggle is gone</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.21" changeDate="December 25, 2026">
         <changelogtext>[b]Komiho 1.9.21[/b]</changelogtext>
         <changelogtext>[b]Fixed[/b] Fixed AI "Descreen (keep line art)" doing nothing on large images (1.9.20 regression): the 1.9.20 memory guard skipped any enhanced image above 8 megapixels, while AI 2x output is typically 9–12 MP for regular pages and 20–32 MP for webtoon strips, so the filter was effectively skipped page-wide with no visible change. It now runs in memory-bounded stripes, keeping the same peak memory while applying to images of any size (including very tall webtoon strips)</changelogtext>

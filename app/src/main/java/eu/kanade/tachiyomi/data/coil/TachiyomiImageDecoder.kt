@@ -170,8 +170,8 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
         // 这类图 < 2×视图，inSampleSize 无损失。
         // 开启「大图强制 AI 增强」（aiBypassFitGate）后放宽到统一 2048 上限——大源图 AI 也能
         // 吃到 2048 内的真实细节；MP 输出门（enhance() 里）始终兜底防 OOM。
-        // AI 2x 结果直接交 SSIV 缩放显示；去网点改在增强器内完成（1.9.18:
-        // MihonSyEnhancer.descreenForAi / nativeDescreen，保线稿）。
+        // AI 2x 结果默认直接交 SSIV 缩放显示；aiAreaDownscale 开启时在增强后按视图尺寸
+        // 面积回缩（见下方 areaDownscaleToDisplay 调用）。
         val preferences = Injekt.get<ReaderPreferences>()
         val (targetW, targetH) = if (options.enhanced) {
             if (isTallStrip) {
@@ -222,8 +222,8 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
         // 本来就够，AI 2x 再缩回视图是白做往返（真机实测 2890×4096 源图净画质不升反降），
         // 直接跳过，原图交 SSIV 缩小显示（双线性无锐化负瓣，不会锐化摩尔纹）。
         // 长条页 r 只看宽度（dstWidth/图宽）—— 高度是滚动维度，不参与 fit；判据仍是
-        // 「解码宽度已 ≥ 视图宽度就跳过」。r > 1 才喂 AI：图 < 2×视图宽，2x 输出直接
-        // 交 SSIV；去网点在增强器内完成（1.9.18: MihonSyEnhancer.descreenForAi）。
+        // 「解码宽度已 ≥ 视图宽度就跳过」。r > 1 才喂 AI：图 < 2×视图宽，2x 输出默认
+        // 直接交 SSIV；aiAreaDownscale 开启时按视图尺寸面积回缩（防摩尔纹）。
         // ⚠️ 必须在预缩块之前算 —— 预缩会动 bitmap 尺寸，污染 r 的语义。
         val fitRatio = if (isTallStrip) {
             dstWidth / bitmap.width.toFloat()
@@ -290,7 +290,7 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
                         // 在同线程用局部变量收集回调值，避免并发页互相串号。
                         var enhanceOk = false
                         var gpuWaitMs = 0L
-                        val enhanced = MihonSyEnhancer.enhance(
+                        var enhanced = MihonSyEnhancer.enhance(
                             bitmap,
                             preferences,
                             onComplete = { ok, _, wait ->
@@ -301,8 +301,31 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
                             // Komiho: 页号透传给增强器 —— 角标按页登记引擎，别让并发页互相覆盖。
                             pageIndex = options.pageIndex,
                         )
-                        // Komiho (1.9.18): 旧的「AI 面积回缩」(整幅高斯) 已移除 —— 压不掉网点、
-                        // 只把线稿糊掉；去网点改在增强器内完成（descreenForAi / nativeDescreen）。
+                        // Komiho (2026-09-30): AI 面积回缩（防摩尔纹）。SSIV 对 bitmap 源是
+                        // 整图双线性缩小、无低通，AI 2x 的高频网点与屏幕像素网格拍频出摩尔纹；
+                        // 相对显示区缩比 < 0.85 时用面积核压回显示带通。放在
+                        // EnhanceTimings.put 之前 —— 回缩是真实计算耗时，角标要计入。
+                        // 只对 mode 5 生效（含引擎失败回落 Lanczos 的页）；webtoon 原始尺寸
+                        // 模式 1:1 显示无缩小、回缩只会丢细节，跳过。
+                        if (
+                            enhanced != null &&
+                            enhanced !== bitmap &&
+                            preferences.enhancementMode.get() == 5 &&
+                            preferences.aiAreaDownscale.get() &&
+                            !options.originalSizeDisplay
+                        ) {
+                            val downscaled = MihonSyEnhancer.areaDownscaleToDisplay(
+                                enhanced,
+                                viewWidth = dstWidth,
+                                viewHeight = dstHeight,
+                                isTallStrip = isTallStrip,
+                                strength = preferences.aiAreaDownscaleStrength.get() / 100f,
+                            )
+                            if (downscaled !== enhanced) {
+                                enhanced.recycle()
+                                enhanced = downscaled
+                            }
+                        }
                         // Komiho (2026-11-24): 只要**真产出了增强图**就登记计时。
                         // 旧条件还要求 `Waifu2x.engineFor() != NONE`，初衷是挡掉「AI 失败后回
                         // 落 CPU Lanczos 却冒充成功」——那条兜底已于 2026-10-25 删除，这个附加
@@ -337,7 +360,7 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
         // ① 增强输出的尺寸是「显示尺寸 × 1.5~3」（见 enhanceTarget 的注释），而量化与
         //    抖动**必须发生在最终显示尺寸上** —— 否则 SSIV 的整图双线性缩小会把抖动
         //    图案抹平、把量化边界打散，等于白做，还可能凭空产生假中间灰。
-        //    1.9.18 起 AI 去网点在增强器内完成（不缩尺寸），所以这里仍无条件补一次回缩
+        //    aiAreaDownscale 默认关、且只对 mode 5 生效，所以这里无条件补一次回缩
         //    （它内部有 0.85 的缩比门，尺寸已经够小就自动不动）。
         //
         // ② 非增强路径本来就按视图尺寸采样（dstWidth/dstHeight），无需回缩。

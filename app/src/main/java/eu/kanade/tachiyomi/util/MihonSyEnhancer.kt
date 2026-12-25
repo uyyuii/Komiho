@@ -100,14 +100,6 @@ object MihonSyEnhancer {
     private external fun nativeResample(bitmap: Bitmap, scale: Float, kernel: Int): Bitmap
 
     /**
-     * Komiho (1.9.20): AI 去网点（保线稿）。输入输出同尺寸 ARGB_8888；level 0=关 1=轻 2=中
-     * 3=强。原生实现见 guided.cpp 的 nativeDescreen：4 连通域把线稿/文字/黑块整块识别出来
-     * 并原样拷贝像素，只有真正的网点区域替换为均匀灰（排除墨线的低通 + 线边扩散回填）。
-     * 任何失败返回入参本身。
-     */
-    private external fun nativeDescreen(bitmap: Bitmap, level: Int): Bitmap
-
-    /**
      * Komiho: AI 2x 回缩到显式目标尺寸（native kernel id 5 高斯，σ = 0.5×[strength]，
      * 支撑窗 3σ —— 缩比 r 下实际积分窗 ≈ 3σ/r 源像素，覆盖网点晶格周期才能积成均匀灰；
      * 上一版软边 box 的 ~1.5px 窗口在 0.655 缩比下只留云纹，已弃）。目标大于源时 native
@@ -375,22 +367,7 @@ object MihonSyEnhancer {
 
             // Komiho: GPU AI upscale (ncnn + Vulkan). Scale is fixed by the model (2x).
             5 -> {
-                val upscaled = enhanceWithGpu(src, preferences, sourceTag, gpuTiming, pageIndex)
-                // Komiho (1.9.18): AI 去网点（保线稿）—— 引擎出图之后、capOutputSize 之前。
-                val descreenLevel = preferences.aiDescreenLevel.get()
-                if (upscaled != null && upscaled !== src && !upscaled.isRecycled &&
-                    descreenLevel > 0
-                ) {
-                    val cleaned = descreenForAi(upscaled, descreenLevel, sourceTag)
-                    if (cleaned !== upscaled) {
-                        upscaled.recycle()
-                        cleaned
-                    } else {
-                        upscaled
-                    }
-                } else {
-                    upscaled
-                }
+                enhanceWithGpu(src, preferences, sourceTag, gpuTiming, pageIndex)
             }
 
             else -> null
@@ -484,46 +461,6 @@ object MihonSyEnhancer {
             out
         } else {
             // 失败：用（可能拷贝过的）原图继续，降噪跳过。
-            argb
-        }
-    }
-
-    /**
-     * Komiho (1.9.20): AI 去网点（保线稿）。
-     *
-     * 原稿自带的网点纸经 AI 2x 会被锐化成更硬的高反差点阵（2x 输出里周期可达 6~12px），
-     * 缩小显示时与屏幕像素栅格拍频出摩尔纹/网点感。旧「降低摩尔纹」(整幅高斯 σ=0.5~0.75)
-     * 的窗口只盖约 1 个网点周期：网点压不掉、线稿却被糊了 → 已废弃。1.9.18/1.9.19 的
-     * 「低通 + 软掩膜」两版实测分别出现「网点被当线稿保护」与「线稿半糊 + 线边留一圈网点 +
-     * 线旁灰边」→ 1.9.20 改为按结构分类的硬处理（见 guided.cpp nativeDescreen）：
-     *   1) 低通 T0 估局部色调；|Y-T0| 强墨像素做 4 连通域；
-     *   2) 线稿/文字/黑块（大而细长/紧凑的域，用面积、外接框、二阶矩各向异性与填充率剔除
-     *      「网点连成的稀疏网」）整块保留原像素并向外 2px 吃 AA 边；
-     *   3) 未被保护的弱墨像素局部密度 >2% 才算网点区 —— 白底/平涂/渐变/照片完全不动；
-     *   4) 网点区用「排除线稿后的归一化低通 + 线周围带由外向内扩散回填」替换成均匀灰，
-     *      RGB 同加 delta 保色相。
-     *
-     * 只在 AI 2x 输出上跑（enhance 的 mode 5 分支）；任何失败原样返回入参，绝不阻断出图。
-     */
-    private fun descreenForAi(input: Bitmap, level: Int, sourceTag: String): Bitmap {
-        val start = SystemClock.uptimeMillis()
-        val argb = ensureArgb(input) ?: return input
-        val out = try {
-            nativeDescreen(argb, level)
-        } catch (t: Throwable) {
-            logcat(LogPriority.WARN, t) { "AI descreen failed; using original" }
-            null
-        }
-        val ms = SystemClock.uptimeMillis() - start
-        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
-            "Waifu2xTiming",
-            "descreen=${ms}ms level=$level src=${input.width}x${input.height} " +
-                "from=${sourceTag.ifEmpty { "?" }}",
-        )
-        return if (out != null && out !== argb) {
-            if (argb !== input) argb.recycle()
-            out
-        } else {
             argb
         }
     }
@@ -688,9 +625,10 @@ object MihonSyEnhancer {
                     tag = sourceTag,
                     timing = timing,
                 )?.let { upscaled ->
-                    // Komiho (1.9.18): AI 2x 结果直接交 SSIV 缩放显示；去网点已改在
-                    // enhance() 的 mode 5 分支里做（descreenForAi → nativeDescreen，保线稿），
-                    // 旧的整幅高斯「降低摩尔纹」已废弃（压不掉网点、只糊线稿）。
+                    // Komiho (2026-09-30): AI 2x 结果默认直接交 SSIV 缩放显示（2026-09-26 定稿）。
+                    // 可选开关 [ReaderPreferences.aiAreaDownscale] 开启后，由解码器按视图尺寸
+                    // 走 [areaDownscaleToDisplay] 面积回缩 —— SSIV 对 bitmap 源是整图双线性缩小、
+                    // 无低通，AI 2x 的高频网点会拍频出摩尔纹（回缩在解码器做，因为它持有视图尺寸）。
                     return upscaled
                 }
                 val attemptMs = SystemClock.uptimeMillis() - attemptStart

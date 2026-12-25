@@ -76,10 +76,25 @@ object PdfRenderPostProcess {
             }.getOrNull()
 
             if (enhancedOrNull != null && enhancedOrNull !== bmp && !enhancedOrNull.isRecycled) {
-                // Komiho (1.9.18): 旧的「AI 面积回缩」已移除 —— 去网点改在增强器内完成
-                // （MihonSyEnhancer.descreenForAi / nativeDescreen，保线稿），此处不再重采样。
+                var result = enhancedOrNull
+                // 与解码器一致：开了「AI 面积回缩」时把 2x 结果压回显示尺寸（防摩尔纹）。
+                if (mode == 5 && prefs.aiAreaDownscale.get()) {
+                    val downscaled = runCatching {
+                        MihonSyEnhancer.areaDownscaleToDisplay(
+                            result,
+                            viewWidth = viewWidth,
+                            viewHeight = viewHeight,
+                            isTallStrip = tall,
+                            strength = prefs.aiAreaDownscaleStrength.get() / 100f,
+                        )
+                    }.getOrNull()
+                    if (downscaled != null && downscaled !== result) {
+                        result.recycle()
+                        result = downscaled
+                    }
+                }
                 bmp.recycle()
-                bmp = enhancedOrNull
+                bmp = result
                 enhanceMillis = SystemClock.uptimeMillis() - startedAt
                 // 角标与「已增强」判定都读这里；put 后由 take() 消费。
                 EnhanceTimings.put(pageIndex, enhanceMillis)

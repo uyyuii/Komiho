@@ -5,6 +5,10 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.22" changeDate="December 25,2026">
+        <changelogtext>[b]Komiho 1.9.22[/b]</changelogtext>
+        <changelogtext>[b]回退[/b] 按需求回退去網點功能：移除 1.9.18 起自研的 AI「去網點（保線稿）」及其 1.9.19~1.9.21 的改動，恢復為上游版本的「降低摩爾紋」（AI 面積回縮 + 濾波強度）；設定入口、預設行為與原生實作均與上游一致，先前開關開啟導致畫面發糊的問題隨之消失</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.21" changeDate="December 25,2026">
         <changelogtext>[b]Komiho 1.9.21[/b]</changelogtext>
         <changelogtext>[b]修復[/b] 修復 AI「去網點（保線稿）」在大圖上完全不起作用（1.9.20 回歸）：1.9.20 為控記憶體給去網點加了「超過 800 萬像素就跳過」的門檻，而 AI 2x 輸出普通頁常達 900~1200 萬像素、條漫頁常見 2000~3200 萬像素，導致去網點實際上被整頁跳過、畫面毫無變化；現改為條帶分塊處理，峰值記憶體不變，任意尺寸（含超長條漫）都正常生效</changelogtext>

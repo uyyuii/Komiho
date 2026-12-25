@@ -96,7 +96,7 @@ internal fun EnhancementMethodRow(
 }
 
 /**
- * 详情页下段的「AI 选项」：大图强制增强、去网点（以及开启时的强度档）。
+ * 详情页下段的「AI 选项」：大图强制增强、面积回缩（以及开启时的滤波强度）。
  *
  * GPU 与 NPU 两个详情页都引用这一份，操作的是同一组偏好，因此状态天然互通 —— 不会出现
  * 「在 GPU 页开了、切到 NPU 页又显示关」的错觉。
@@ -111,22 +111,24 @@ internal fun AiAdvancedOptions(preferences: ReaderPreferences) {
         onClick = { preferences.aiBypassFitGate.set(!bypass) },
     )
 
-    // Komiho (1.9.18): AI 去网点（保线稿）—— 原稿网点经 AI 2x 会被锐化成硬点阵，缩小显示时
-    // 与像素栅格拍频出摩尔纹。旧「降低摩尔纹」(整幅高斯) 盖不住一个网点周期、只把线稿糊掉，
-    // 已由 nativeDescreen 取代：大窗低通把网点积成均匀灰 + 梯度掩膜保线稿/文字。
-    val descreenLevel by preferences.aiDescreenLevel.collectAsState()
+    // Komiho: AI 面积回缩（防摩尔纹）—— AI 2x 输出按显示尺寸用高斯核压回显示带通再交
+    // SSIV（SSIV 整图双线性缩小无低通，高频网点会拍频）。
+    val areaDownscale by preferences.aiAreaDownscale.collectAsState()
     CheckboxItem(
-        label = stringResource(MR.strings.ai_descreen),
-        checked = descreenLevel != 0,
-        onClick = { preferences.aiDescreenLevel.set(if (descreenLevel == 0) 2 else 0) },
+        label = stringResource(MR.strings.ai_area_downscale),
+        checked = areaDownscale,
+        onClick = { preferences.aiAreaDownscale.set(!areaDownscale) },
     )
-    if (descreenLevel != 0) {
-        EnhancementParamLabel(MR.strings.ai_descreen_strength)
+    if (areaDownscale) {
+        // Komiho: 回缩强度 —— σ 随档位走，盖住网点晶格周期才积得成均匀灰；强档灰度均匀但
+        // 线稿更软，按网点粗细取舍。
+        val strength by preferences.aiAreaDownscaleStrength.collectAsState()
+        EnhancementParamLabel(MR.strings.ai_area_downscale_strength)
         SettingsChipRow {
-            ReaderPreferences.AiDescreenOptions.forEach { (value, labelRes) ->
+            ReaderPreferences.AiAreaDownscaleStrengthOptions.forEach { (value, labelRes) ->
                 FilterChip(
-                    selected = descreenLevel == value,
-                    onClick = { preferences.aiDescreenLevel.set(value) },
+                    selected = strength == value,
+                    onClick = { preferences.aiAreaDownscaleStrength.set(value) },
                     label = { Text(stringResource(labelRes)) },
                 )
             }

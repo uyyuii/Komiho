@@ -1,5 +1,9 @@
 # Komiho Changelog
 
+## v1.9.22 (2026-12-25)
+
+- Reverted the descreen feature per request: removed the custom AI "Descreen (keep line art)" added in 1.9.18 along with its 1.9.19–1.9.21 follow-ups, and restored upstream's "Reduce moiré" (AI area downscale + filter strength). The settings entry, defaults and native implementation now match upstream, and the blurring issue from the previously enabled toggle is gone
+
 ## v1.9.21 (2026-12-25)
 
 - Fixed AI "Descreen (keep line art)" doing nothing on large images (1.9.20 regression): the 1.9.20 memory guard skipped any enhanced image above 8 megapixels, while AI 2x output is typically 9–12 MP for regular pages and 20–32 MP for webtoon strips, so the filter was effectively skipped page-wide with no visible change. It now runs in memory-bounded stripes, keeping the same peak memory while applying to images of any size (including very tall webtoon strips)

@@ -283,34 +283,39 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeGuidedDenoise(JNIEnv *env, j
 }
 
 // ============================================================================
-// Komiho (1.9.18): AI 去网点（保线稿）—— nativeDescreen
+// Komiho (1.9.18/1.9.19): AI 去网点（保线稿）—— nativeDescreen
 //
-// 背景: 原稿自带网点纸；AI 2x 会把网点锐化得更硬，显示缩小后与屏幕像素栅格拍频
-// 出摩尔纹/网点感。上一版「降低摩尔纹」(整幅高斯 σ=0.5~0.75) 的窗口只盖约 1 个网点
-// 周期: 网点压不掉、线稿却被糊 → 越开画质越差。改成本实现:
-//   1) 取亮度 Y，做 passes 次 box 模糊 (σ≈2.0~3.5, 按档位) 得到「网点积分成灰」的 big;
-//   2) 线稿检测: 对 Y 做更狠的低通 E (r=2, 2 次) 后取梯度模 |∇E|。网点在同尺度低通后
-//      基本被抹平 (梯度 <=2)，线稿/文字边缘仍有 15~40 的梯度 → 阈值切出线稿掩膜;
-//   3) 掩膜按档位膨胀 2~4px 再 box 软化，保住线稿本体与抗锯齿边;
-//   4) 合成 out = mask*Y + (1-mask)*big，RGB 三通道同加 delta=(Yout-Y)，色相守恒。
+// 背景: 原稿自带网点纸；AI 2x 会把网点锐化得更硬（实测 2x 输出里网点周期可达 6~12px），
+// 显示缩小后与屏幕像素栅格拍频出摩尔纹/网点感。
+// 1.9.18 第一版用「弱低通 E 的梯度」当线稿掩膜，实测对周期 >=8px 的网点 E 仍有强梯度，
+// 掩膜把网点当线稿全保护起来 → 开启后几乎看不到变化。1.9.19 重写：
+//   1) 半径 r（按图宽自适应: round(W/400)，三档 0.8/1.0/1.25 倍）做 3 次 box 低通得 big：
+//      σ≈r，r>=3 时对 T<=12px 的网点抑制到 3% 以下 → 网点积分成均匀灰；
+//   2) 侧向宽模糊 side = 1 次半径 4r 的 box（σ≈2.3r）≈ 周围纸面/网点平均亮度（忽略细线）；
+//   3) 线稿响应 resp = max(0, side - big)：只有「明显比周围暗的细结构」（线稿、文字、粗黑边）
+//      才为正；网点区 side≈big → resp≈0；大片纯黑/深灰实心区 side≈big → resp≈0（本来就平）；
+//   4) mask = smoothstep(resp, t0=6, t1=18) 再 1px box 软化（响应本身由 σ≈r 的 big 产生，
+//      已经是自然宽的平滑带，无需再做最大滤波膨胀）；
+//   5) 合成 out = mask*Y + (1-mask)*big，RGB 三通道同加 delta=(Yout-Y)，色相守恒。
 // 亮度域处理 → 灰度网点整页成立；彩色页只去亮度网点、保留原有色度。
-// 按 64 行 band 处理（带上下 halo），每 worker 仅 ~7 个 W×Hb 平面（≤6MB），内存不随页高增长。
+// 按 64 行 band 处理（带上下 halo），每 worker 仅 7 个 W×Hb 平面，内存不随页高增长。
 // 任何失败返回入参 bitmap（Kotlin 侧回落原图），绝不出黑屏/空图。
 // ============================================================================
 namespace {
 
 struct DescreenParams {
-    int r;       // box 半径
-    int passes;  // box 次数
-    int dilate;  // 线稿掩膜膨胀半径
-    float t0;    // 梯度下限（开始保留原像素）
-    float t1;    // 梯度上限（完全保留原像素）
+    int r;       // 主 box 半径（3 次 box 低通 σ≈r），侧向宽度 = 4r
+    float t0;    // 线稿响应下限（开始保留原像素）
+    float t1;    // 线稿响应上限（完全保留原像素）
 };
 
-DescreenParams descreenParams(int level) {
-    if (level <= 1) return {2, 2, 2, 7.0f, 18.0f};  // 轻 σ≈2.0
-    if (level == 2) return {2, 3, 3, 6.0f, 16.0f};  // 中 σ≈2.45
-    return {3, 3, 4, 6.0f, 16.0f};                  // 强 σ≈3.46
+// 按档位与图宽自适应。1.9.18 旧雷达掩膜对 2x 输出的大周期网点无效，这里网点周期随图宽
+// 同比例变化（约 0.2%~0.4% 图宽 × AI 2x 后），r = W/400 对 T<=12px@W=3200 留足余量。
+DescreenParams descreenParams(int level, int W) {
+    const float scale = level <= 1 ? 0.8f : (level == 2 ? 1.0f : 1.25f);
+    int r = static_cast<int>(std::lround((static_cast<double>(W) / 400.0) * scale));
+    r = clampi(r, 3, 14);
+    return {r, 6.0f, 18.0f};
 }
 
 // 对 in(W×Hb) 做 passes 次半径 r 的 box 模糊，结果写 out。a/b/tmp 为 W×Hb 工作缓冲。
@@ -400,11 +405,10 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeDescreen(JNIEnv *env, jobjec
     }
     const size_t dstStride = outInfo.stride;
 
-    const DescreenParams P = descreenParams(level);
-    const int edgeR = 2;
-    const int edgePasses = 2;
-    // halo: box 模糊支撑 + 梯度取邻(±1) + 膨胀 + 掩膜软化(r=1) 再留 2 行余量。
-    const int halo = std::max(P.r * P.passes, edgeR * edgePasses) + 1 + P.dilate + 1 + 2;
+    const DescreenParams P = descreenParams(level, W);
+    const int sideR = 4 * P.r;
+    // halo: big(3r) 与 side(4r 一次) 的支撑取大者 4r，加 1px 掩膜软化与 2 行余量。
+    const int halo = sideR + 4;
     const int bandH = 64;
     const int nBands = (H + bandH - 1) / bandH;
     int nWorkers = static_cast<int>(std::thread::hardware_concurrency());
@@ -426,7 +430,7 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeDescreen(JNIEnv *env, jobjec
             const int off = y0 - e0;
             const size_t plane = static_cast<size_t>(W) * Hb;
 
-            std::vector<float> Y(plane), E(plane), big(plane), mask(plane);
+            std::vector<float> Y(plane), big(plane), side(plane), mask(plane);
             std::vector<float> a(plane), b(plane), tmp(plane);
 
             for (int y = 0; y < Hb; ++y) {
@@ -439,52 +443,20 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeDescreen(JNIEnv *env, jobjec
                 }
             }
 
-            // 1) 网点积分低通。
-            descreenBlur(Y.data(), a.data(), b.data(), tmp.data(), W, Hb, P.r, P.passes, big.data());
-            // 2) 线稿检测：更狠的低通 E → 梯度模 → 平滑阈值。
-            descreenBlur(Y.data(), a.data(), b.data(), tmp.data(), W, Hb, edgeR, edgePasses, E.data());
-            for (int y = 0; y < Hb; ++y) {
-                const int ym = clampi(y - 1, 0, Hb - 1);
-                const int yp = clampi(y + 1, 0, Hb - 1);
-                for (int x = 0; x < W; ++x) {
-                    const int xm = clampi(x - 1, 0, W - 1);
-                    const int xp = clampi(x + 1, 0, W - 1);
-                    const float gx = 0.5f * (E[static_cast<size_t>(y) * W + xp] -
-                                             E[static_cast<size_t>(y) * W + xm]);
-                    const float gy = 0.5f * (E[static_cast<size_t>(yp) * W + x] -
-                                             E[static_cast<size_t>(ym) * W + x]);
-                    float g = std::sqrt(gx * gx + gy * gy);
-                    float m = (g - P.t0) / (P.t1 - P.t0);
-                    m = m < 0.0f ? 0.0f : (m > 1.0f ? 1.0f : m);
-                    mask[static_cast<size_t>(y) * W + x] = m * m * (3.0f - 2.0f * m);
-                }
+            // 1) 网点积分低通（σ≈r，3 次 box）。
+            descreenBlur(Y.data(), a.data(), b.data(), tmp.data(), W, Hb, P.r, 3, big.data());
+            // 2) 侧向宽模糊（σ≈2.3r）≈ 周围纸面/网点平均亮度，作为线稿检测的「局部背景」。
+            descreenBlur(Y.data(), a.data(), b.data(), tmp.data(), W, Hb, sideR, 1, side.data());
+            // 3) 线稿响应 = max(0, side - big)：只有明显暗于周围背景的细结构（线稿/文字）才为正；
+            //    网点区与实心深色区 side≈big → 响应≈0，不进入保护掩膜。
+            for (size_t i = 0; i < plane; ++i) {
+                const float v = side[i] - big[i];
+                float m = (v - P.t0) / (P.t1 - P.t0);
+                m = m < 0.0f ? 0.0f : (m > 1.0f ? 1.0f : m);
+                mask[i] = m * m * (3.0f - 2.0f * m);
             }
-            // 3) 掩膜膨胀（可分离最大滤波）→ 保线稿本体与抗锯齿边。
-            const int d = P.dilate;
-            for (int y = 0; y < Hb; ++y) {
-                const float *row = &mask[static_cast<size_t>(y) * W];
-                float *outRow = &a[static_cast<size_t>(y) * W];
-                for (int x = 0; x < W; ++x) {
-                    float mx = 0.0f;
-                    for (int k = -d; k <= d; ++k) {
-                        const float v = row[clampi(x + k, 0, W - 1)];
-                        if (v > mx) mx = v;
-                    }
-                    outRow[x] = mx;
-                }
-            }
-            for (int y = 0; y < Hb; ++y) {
-                for (int x = 0; x < W; ++x) {
-                    float mx = 0.0f;
-                    for (int k = -d; k <= d; ++k) {
-                        const float v = a[static_cast<size_t>(clampi(y + k, 0, Hb - 1)) * W + x];
-                        if (v > mx) mx = v;
-                    }
-                    b[static_cast<size_t>(y) * W + x] = mx;
-                }
-            }
-            // 4) 掩膜软化（r=1 box）→ mask。
-            boxBlur(b.data(), mask.data(), tmp.data(), W, Hb, 1);
+            // 4) 掩膜软化 1px（写入 side 复用缓冲）。
+            boxBlur(mask.data(), side.data(), tmp.data(), W, Hb, 1);
 
             // 5) 合成（只写本 band 的输出行）。
             for (int y = 0; y < n; ++y) {
@@ -495,7 +467,7 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeDescreen(JNIEnv *env, jobjec
                 for (int x = 0; x < W; ++x) {
                     const size_t i = eb + x;
                     const float yy = Y[i];
-                    const float m = mask[i];
+                    const float m = side[i];
                     const float yOut = m * yy + (1.0f - m) * big[i];
                     const float delta = yOut - yy;
                     for (int c = 0; c < 3; ++c) {

@@ -1,5 +1,10 @@
 # Komiho Changelog
 
+## v1.9.19 (2026-12-25)
+
+- Fixed all WebDAV source covers starting to load in the background at app launch, before entering any WebDAV source: the source cards page now only reads existing cached covers and never starts generation; entering a source loads that source's folder and book covers, entering a subfolder loads that folder's covers, and deeper levels work the same way; pending cover jobs are discarded when leaving a folder
+- Fixed AI "Descreen (keep line art)" having almost no visible effect: rewrote the descreen algorithm with an image-width-adaptive larger radius to integrate screentone into flat gray, and a wide-background-difference line art/text protection mask; it now flattens dots with a 6–12 px period after 2x upscaling while keeping line art and text sharp
+
 ## v1.9.18 (2026-12-25)
 
 - Fixed the tap zone hint flashing every time the reader opens: it now only appears when "Show tap zones when starting to read" is enabled in settings

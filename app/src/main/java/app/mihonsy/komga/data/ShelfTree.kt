@@ -476,7 +476,10 @@ object ShelfTreeRepository {
         ShelfOverlayIndex(entries)
     }
 
-    /** 仅从缓存解析（不触网）；无缓存返回 null。 */
+    /**
+     * 仅从缓存解析（不触网、不触发生成封面）；无缓存返回 null。
+     * 1.9.19：封面生成只发生在 [refreshDirectory] 的当前目录解析里，这里恒只读缓存。
+     */
     fun peekCachedDirectory(
         context: Context,
         source: ShelfSourceInfo,
@@ -485,10 +488,12 @@ object ShelfTreeRepository {
         spec: ShelfSortSpec,
     ): ShelfDirContent? {
         val raw = ShelfTreeCache.peek(context, ShelfTreeCache.key(source.key, locator)) ?: return null
-        return runCatching { resolveDirectory(context, source, locator, raw, overlay, spec) }.getOrNull()
+        return runCatching {
+            resolveDirectory(context, source, locator, raw, overlay, spec, allowCoverGenerate = false)
+        }.getOrNull()
     }
 
-    /** 用已有原始条目重新解析（封面刷新等场景，不触网）。 */
+    /** 用已有原始条目重新解析（封面刷新等场景，不触网、不触发生成）。 */
     fun resolveCachedEntries(
         context: Context,
         source: ShelfSourceInfo,
@@ -496,29 +501,38 @@ object ShelfTreeRepository {
         raw: List<ShelfRawEntry>,
         overlay: ShelfOverlayIndex,
         spec: ShelfSortSpec,
-    ): ShelfDirContent = resolveDirectory(context, source, locator, raw, overlay, spec)
+    ): ShelfDirContent = resolveDirectory(context, source, locator, raw, overlay, spec, allowCoverGenerate = false)
 
-    /** 从来源列当前层并写缓存，然后叠加历史与已有封面缓存。失败抛异常。 */
+    /**
+     * 从来源列当前层并写缓存，然后叠加历史与已有封面缓存。失败抛异常。
+     *
+     * [allowCoverGenerate]（1.9.19）：只有**用户当前正在看的这一层目录**才允许触发封面后台生成；
+     * 目录预取、缓存重解析、来源页统计一律传 false（只读已有缓存），否则一进 app 就会把所有
+     * WebDAV 来源/多级子目录的封面全排进后台队列。
+     */
     suspend fun refreshDirectory(
         context: Context,
         source: ShelfSourceInfo,
         locator: String,
         overlay: ShelfOverlayIndex,
         spec: ShelfSortSpec,
+        allowCoverGenerate: Boolean = true,
     ): ShelfDirContent {
         val raw = listRawEntries(source, locator)
         ShelfTreeCache.put(context, ShelfTreeCache.key(source.key, locator), raw)
-        return withContext(Dispatchers.Default) { resolveDirectory(context, source, locator, raw, overlay, spec) }
+        return withContext(Dispatchers.Default) {
+            resolveDirectory(context, source, locator, raw, overlay, spec, allowCoverGenerate)
+        }
     }
 
-    /** 来源根卡片等场景：只用历史与已访问过的目录缓存算文件夹封面拼贴，不新读目录。 */
+    /** 来源根卡片等场景：只用历史与已访问过的目录缓存算文件夹封面拼贴，不新读目录、不触发生成。 */
     fun peekFolderCovers(
         context: Context,
         source: ShelfSourceInfo,
         locator: String,
         overlay: ShelfOverlayIndex,
         spec: ShelfSortSpec,
-    ): List<Any> = folderCoverModels(context, source, locator, overlay, spec, 0)
+    ): List<Any> = folderCoverModels(context, source, locator, overlay, spec, 0, generateFolderCover = false)
 
     private suspend fun listRawEntries(source: ShelfSourceInfo, locator: String): List<ShelfRawEntry> =
         withContext(Dispatchers.IO) {
@@ -628,22 +642,28 @@ object ShelfTreeRepository {
         raw: List<ShelfRawEntry>,
         overlay: ShelfOverlayIndex,
         spec: ShelfSortSpec,
+        allowCoverGenerate: Boolean,
     ): ShelfDirContent {
         val parentName = dirDisplayName(source, locator)
         val folders = raw.filter { it.isDir }.map { e ->
             baseTreeFolder(context, source, e, overlay).copy(
-                coverModels = folderCoverModels(context, source, e.locator, overlay, spec, 0),
+                // 只有当前正在看的这一层目录的直接子文件夹才允许生成自己的目录封面；
+                // 拼贴里的递归子文件夹只读缓存。
+                coverModels = folderCoverModels(
+                    context, source, e.locator, overlay, spec, 0,
+                    generateFolderCover = allowCoverGenerate,
+                ),
             )
         }
         val books = mutableListOf<ShelfTreeBook>()
         raw.asSequence().filter { !it.isDir && it.isArchive }.forEach { e ->
-            val book = buildTreeBook(context, source, locator, e, overlay, parentName) ?: return@forEach
+            val book = buildTreeBook(context, source, locator, e, overlay, parentName, allowCoverGenerate) ?: return@forEach
             if (!ShelfPreferences.isHidden(book.chapterUrl)) books += book
         }
         if (source.kind != ShelfSourceKind.CLOUD115) {
             val images = raw.filter { !it.isDir && it.isImage }
             if (images.isNotEmpty()) {
-                val bundle = buildImageBundle(context, source, locator, images, overlay, parentName)
+                val bundle = buildImageBundle(context, source, locator, images, overlay, parentName, allowCoverGenerate)
                 if (bundle != null && !ShelfPreferences.isHidden(bundle.chapterUrl)) books += bundle
             }
         }
@@ -693,6 +713,7 @@ object ShelfTreeRepository {
         overlay: ShelfOverlayIndex,
         spec: ShelfSortSpec,
         depth: Int,
+        generateFolderCover: Boolean = false,
     ): List<Any> {
         val covers = mutableListOf<Any>()
         fun add(model: Any?) {
@@ -700,7 +721,7 @@ object ShelfTreeRepository {
             if (covers.none { it == model }) covers += model
         }
 
-        // 1) 最近阅读过的书封面（子树历史叠加）。
+        // 1) 最近阅读过的书封面（子树历史叠加，只读已有缓存）。
         val recent = overlay.recentOverlaysInFolder(source, locator, FOLDER_COVER_LIMIT)
         recent.forEach { ov ->
             if (covers.size < FOLDER_COVER_LIMIT) add(coverModelForOverlay(context, ov))
@@ -710,9 +731,9 @@ object ShelfTreeRepository {
 
         // 2) 仅用已访问过的目录缓存补足（未访问过的子目录保持不预取）。
         val raw = ShelfTreeCache.peek(context, ShelfTreeCache.key(source.key, locator)) ?: run {
-            // 1.9.18：WebDAV 文件夹（含来源根）另有自己的目录封面缓存（首个归档/散图首图），
-            // 未访问过/无缓存时回落到它，并顺带触发后台生成（受「显示封面」开关约束）。
-            add(webDavFolderCover(context, source, locator))
+            // 1.9.19：只有当前浏览层的直接子文件夹（generateFolderCover=true）才会触发生成
+            // 自己的目录封面（首个归档/散图首图）；递归子目录/来源卡片页只读已有缓存。
+            add(webDavFolderCover(context, source, locator, generateFolderCover))
             return covers
         }
         val dirEntries = raw.filter { it.isDir }
@@ -730,39 +751,44 @@ object ShelfTreeRepository {
             )
             for (folder in orderedFolders) {
                 if (covers.size >= FOLDER_COVER_LIMIT) break
-                val sub = folderCoverModels(context, source, folder.locator, overlay, spec, depth + 1)
+                // 递归子文件夹只读缓存，不触发生成。
+                val sub = folderCoverModels(context, source, folder.locator, overlay, spec, depth + 1, false)
                 add(sub.firstOrNull())
             }
             if (covers.isEmpty()) {
-                // 子文件夹都还没有封面缓存时，回退到本层排序第一本有封面的书，避免只剩文件夹图标。
+                // 子文件夹都还没有封面缓存时，回退到本层排序第一本有封面的书（只读缓存），避免只剩文件夹图标。
                 add(firstSortedBookCover(context, source, locator, bookEntries, imageEntries, overlay, spec))
             }
             if (covers.isEmpty()) {
-                add(webDavFolderCover(context, source, locator))
+                add(webDavFolderCover(context, source, locator, generateFolderCover))
             }
             return covers
         }
 
-        // 3) 纯书目录：有在读书时用其封面（不足 4 张也不拿未读书硬凑）；没有在读书时默认第一本书封面。
+        // 3) 纯书目录：有在读书时用其封面（不足 4 张也不拿未读书硬凑）；没有在读书时默认第一本书封面（只读缓存）。
         if (recent.isEmpty() || covers.isEmpty()) {
             add(firstSortedBookCover(context, source, locator, bookEntries, imageEntries, overlay, spec))
         }
         if (covers.isEmpty()) {
-            add(webDavFolderCover(context, source, locator))
+            add(webDavFolderCover(context, source, locator, generateFolderCover))
         }
         return covers
     }
 
-    /** WebDAV 文件夹自身封面（目录章节 URL 以尾斜杠标识，由 WebDavCoverCache 取首图）。 */
+    /**
+     * WebDAV 文件夹自身封面（目录章节 URL 以尾斜杠标识）。
+     * [generate]=true 时走展示入口（缓存缺失则后台生成首本归档/散图首图）；false 只读缓存。
+     */
     private fun webDavFolderCover(
         context: Context,
         source: ShelfSourceInfo,
         locator: String,
+        generate: Boolean,
     ): Any? {
         if (source.kind != ShelfSourceKind.WEBDAV) return null
         val dirUrl = locator.trimEnd('/') + "/"
         val chapterUrl = WebDavConnectionStore.toChapterUrl(source.connId, dirUrl)
-        return remoteCoverDisplay(context, chapterUrl)
+        return remoteCoverDisplay(context, chapterUrl, generate)
     }
 
     private fun firstSortedBookCover(
@@ -777,12 +803,13 @@ object ShelfTreeRepository {
         val dirName = dirDisplayName(source, locator)
         val books = mutableListOf<ShelfTreeBook>()
         bookEntries.forEach { e ->
-            buildTreeBook(context, source, locator, e, overlay, dirName)?.let { b ->
+            // 只读缓存：拼贴/文件夹封面回落不触发生成。
+            buildTreeBook(context, source, locator, e, overlay, dirName, generateCover = false)?.let { b ->
                 if (!ShelfPreferences.isHidden(b.chapterUrl)) books += b
             }
         }
         if (imageEntries.isNotEmpty()) {
-            buildImageBundle(context, source, locator, imageEntries, overlay, dirName)?.let { b ->
+            buildImageBundle(context, source, locator, imageEntries, overlay, dirName, generateCover = false)?.let { b ->
                 if (!ShelfPreferences.isHidden(b.chapterUrl)) books += b
             }
         }
@@ -797,6 +824,7 @@ object ShelfTreeRepository {
         e: ShelfRawEntry,
         overlay: ShelfOverlayIndex,
         parentName: String,
+        generateCover: Boolean,
     ): ShelfTreeBook? {
         val url: String = when (source.kind) {
             ShelfSourceKind.LOCAL -> e.locator
@@ -815,13 +843,14 @@ object ShelfTreeRepository {
         val available = if (source.kind == ShelfSourceKind.LOCAL) localFile?.exists() == true else true
         val mtime = e.mtime
         val cover: Any? = when {
-            ov != null -> coverModelForOverlay(context, ov)
             localFile != null -> LocalCoverData(
                 localFile,
                 runCatching { localFile.lastModified() ?: mtime }.getOrDefault(mtime),
             )
-            // 1.9.18：WebDAV/SMB 书本进入目录即按展示入口取封面（命中缓存直接返回，缺失排队生成）。
-            else -> remoteCoverDisplay(context, url)
+            // 1.9.19：历史叠加只读缓存；只有当前正在看的目录条目才允许触发生成（generateCover）。
+            ov != null -> coverModelForOverlay(context, ov)
+                ?: if (generateCover) remoteCoverDisplay(context, url, true) else null
+            else -> remoteCoverDisplay(context, url, generateCover)
         }
         val addedAt = ShelfPreferences.addedAt(url).takeIf { it > 0 } ?: mtime
         val cloudEntry = if (source.kind == ShelfSourceKind.CLOUD115) {
@@ -868,6 +897,7 @@ object ShelfTreeRepository {
         images: List<ShelfRawEntry>,
         overlay: ShelfOverlayIndex,
         parentName: String,
+        generateCover: Boolean,
     ): ShelfTreeBook? {
         if (source.kind == ShelfSourceKind.CLOUD115) return null
         val dirLocator = when (source.kind) {
@@ -889,14 +919,14 @@ object ShelfTreeRepository {
         val mtime = images.maxOfOrNull { it.mtime } ?: 0L
         val localDir = if (source.kind == ShelfSourceKind.LOCAL) resolveLocalFile(chapterUrl) else null
         val cover: Any? = when {
-            ov != null -> coverModelForOverlay(context, ov)
             localDir != null -> LocalCoverData(
                 localDir,
                 runCatching { localDir.lastModified() ?: mtime }.getOrDefault(mtime),
             )
-            // 1.9.18：远程封面不再只读缓存——交给各来源的展示入口按「显示封面」开关与
-            // 既有并发/限流队列生成，生成完成后 UI 订阅 coverTick 重解析上屏。
-            else -> remoteCoverDisplay(context, chapterUrl)
+            ov != null -> coverModelForOverlay(context, ov)
+                ?: if (generateCover) remoteCoverDisplay(context, chapterUrl, true) else null
+            // 1.9.19：只读缓存；仅当前目录（generateCover=true）才触发生成。
+            else -> remoteCoverDisplay(context, chapterUrl, generateCover)
         }
         val name = "散图 · ${images.size} 张"
         val addedAt = ShelfPreferences.addedAt(chapterUrl).takeIf { it > 0 } ?: mtime
@@ -954,15 +984,15 @@ object ShelfTreeRepository {
         return n
     }
 
-    /** 历史叠加条的封面：本地用 LocalCoverData；WebDAV/SMB 走展示入口（缓存命中直接返回，缺失排队生成）。 */
+    /** 历史叠加条的封面：只读已有缓存，不触发生成；本地用 LocalCoverData。 */
     private fun coverModelForOverlay(context: Context, ov: ShelfBookOverlay): Any? {
         val url = ov.chapterUrl
         return when {
             url.startsWith("webdav:") ->
-                remoteCoverDisplay(context, url)
+                remoteCoverDisplay(context, url, false)
                     ?: ov.rep.thumbnailUrl?.takeIf { it.isNotBlank() }
             url.startsWith("smb://") ->
-                remoteCoverDisplay(context, url)
+                remoteCoverDisplay(context, url, false)
                     ?: ov.rep.thumbnailUrl?.takeIf { it.isNotBlank() }
             url.startsWith("115://") ->
                 app.mihonsy.komga.data.cloud115.Cloud115CoverCache.coverCachedOnly(context, url)
@@ -980,22 +1010,27 @@ object ShelfTreeRepository {
     }
 
     /**
-     * 1.9.18：远程封面的统一「展示入口」。
-     * - WebDAV：走 [WebDavCoverCache.coverForDisplay]（命中缓存直接给 File；缺失则在既有并发/
-     *   最小间隔/失败退避队列里后台生成，受浏览器「显示封面」开关约束）；
-     * - SMB：已有文件直接用；缺失且开了开关则 generateAsync；115 维持只读缓存（取链配额敏感）。
-     * 生成完成后由 UI 侧 collect coverTick 重新解析当前目录/来源根封面。
+     * 1.9.19：远程封面的统一入口，按 [generate] 严格区分「读缓存」与「允许后台生成」：
+     * - generate=false（来源卡片页、文件夹拼贴递归、历史叠加、缓存重解析、目录预取）：
+     *   只读已有封面文件，**绝不发请求**。这是「一进 app 就把所有 WebDAV 来源封面全加载」的根治点。
+     * - generate=true（仅用户当前正在看的这一层目录的条目）：WebDAV 走
+     *   [WebDavCoverCache.coverForDisplay] 的限流队列生成；SMB 在开关打开时 generateAsync；
+     *   115 维持只读缓存（取链配额敏感）。生成完成后 UI 侧 collect coverTick 重解析当前层。
      */
-    private fun remoteCoverDisplay(context: Context, url: String): Any? = when {
+    private fun remoteCoverDisplay(context: Context, url: String, generate: Boolean): Any? = when {
         url.startsWith("webdav:") -> {
-            val enabled = runCatching {
-                Injekt.get<StoragePreferences>().webdavBrowseShowCover.get()
-            }.getOrDefault(false)
-            app.mihonsy.komga.data.webdav.WebDavCoverCache.coverForDisplay(context, url, enabled)
+            if (generate) {
+                val enabled = runCatching {
+                    Injekt.get<StoragePreferences>().webdavBrowseShowCover.get()
+                }.getOrDefault(false)
+                app.mihonsy.komga.data.webdav.WebDavCoverCache.coverForDisplay(context, url, enabled)
+            } else {
+                app.mihonsy.komga.data.webdav.WebDavCoverCache.coverCachedOnly(context, url)
+            }
         }
         url.startsWith("smb://") -> {
             val existing = app.mihonsy.komga.data.smb.SmbCoverCache.existingCoverFile(context, url)
-            if (existing == null) {
+            if (existing == null && generate) {
                 val enabled = runCatching {
                     Injekt.get<StoragePreferences>().smbBrowseShowCover.get()
                 }.getOrDefault(false)

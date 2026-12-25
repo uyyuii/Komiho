@@ -310,6 +310,9 @@ internal fun ShelfTreeTab(
     LaunchedEffect(dirKey, refreshTick, localTick, overlay) {
         val crumb = top
         if (crumb == null) {
+            // 1.9.19：离开目录回到来源卡片页时，把上一目录尚未执行的封面任务作废，
+            // 避免离开后后台还在继续下载封面。
+            runCatching { WebDavCoverCache.beginDirectory() }
             content = null
             loadedDirKey = null
             dirLoading = false
@@ -327,6 +330,8 @@ internal fun ShelfTreeTab(
             return@LaunchedEffect
         }
         if (loadedDirKey != dirKey) {
+            // 1.9.19：进入新目录 → 代号自增，上一目录排队中的封面任务全部作废（最新目录优先）。
+            runCatching { WebDavCoverCache.beginDirectory() }
             val cached = try {
                 withContext(Dispatchers.IO) {
                     ShelfTreeRepository.peekCachedDirectory(context, src, crumb.locator, overlay, spec)
@@ -410,7 +415,11 @@ internal fun ShelfTreeTab(
             if (ShelfTreeCache.peek(context, ShelfTreeCache.key(src.key, folder.locator)) != null) continue
             try {
                 withContext(Dispatchers.IO) {
-                    ShelfTreeRepository.refreshDirectory(context, src, folder.locator, overlay, spec)
+                    // 1.9.19：预取子目录只缓存目录列表，不触发这些子目录的封面生成。
+                    ShelfTreeRepository.refreshDirectory(
+                        context, src, folder.locator, overlay, spec,
+                        allowCoverGenerate = false,
+                    )
                 }
                 // 子目录有缓存了：纯缓存重解析当前层，让它的计数/封面立刻出现。
                 val parentResolved = withContext(Dispatchers.IO) {
@@ -508,9 +517,9 @@ internal fun ShelfTreeTab(
             }
 
             val q = query.trim()
-            // 来源根卡片的封面拼贴：历史叠加 + 已访问目录缓存 + WebDAV 目录封面缓存；
-            // 封面生成完成（webDavCoverTick）后重新取一次。
-            LaunchedEffect(sources, overlay, spec, webDavCoverTick) {
+            // 来源根卡片的封面拼贴：只读历史叠加 + 已访问目录缓存 + 已生成的 WebDAV 目录封面缓存；
+            // 1.9.19：来源卡片页绝不触发任何封面生成（进入某个来源后才加载该来源的封面）。
+            LaunchedEffect(sources, overlay, spec) {
                 rootCovers = withContext(Dispatchers.IO) {
                     sources.associate { src ->
                         src.key to runCatching {

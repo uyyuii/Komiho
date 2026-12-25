@@ -434,10 +434,10 @@ class ReaderPreferences(
     /**
      * Komiho (1.9.18): AI 去网点（保线稿）档位：0=关 1=轻 2=中 3=强，默认 2（中）。
      *
-     * AI 2x 输出上按「亮度域大窗低通把原稿网点积成灰 + 梯度掩膜保留线稿/文字」去网点
-     * （原生 nativeDescreen，见 MihonSyEnhancer.descreenForAi）。取代旧 [aiAreaDownscale]
-     * 的整幅高斯：后者窗口只盖约 1 个网点周期，网点压不掉、线稿却被糊（真机反馈
-     * 「开关打开后摩尔纹没变、画质还变差」）。变更进 [enhancementCacheKey]。
+     * AI 2x 输出上按「结构分类」去网点：连通域识别线稿/文字/黑块并原样保留像素，只把
+     * 真正的网点区域替换为均匀灰（原生 nativeDescreen，见 MihonSyEnhancer.descreenForAi）。
+     * 取代旧 [aiAreaDownscale] 的整幅高斯（窗口只盖约 1 个网点周期）与 1.9.18/1.9.19 的
+     * 软掩膜方案（真机反馈「整页糊、网点仍在」）。变更进 [enhancementCacheKey]。
      */
     val aiDescreenLevel: Preference<Int> = preferenceStore.getInt("pref_ai_descreen_level", 2)
 
@@ -811,8 +811,9 @@ class ReaderPreferences(
         )
 
         /**
-         * Komiho (1.9.18): AI 去网点档位（0=关由开关表达；1=轻 2=中 3=强）。
-         * 轻/中/强 的 box 半径与次数见 guided.cpp descreenParams（σ≈2.0 / 2.45 / 3.46）。
+         * Komiho (1.9.20): AI 去网点档位（0=关由开关表达；1=轻 2=中 3=强）。
+         * 档位只调主低通半径 r = round(W/320 × 0.85/1.0/1.25)，clamp 3..12（见 guided.cpp
+         * descreenParams）；线稿识别阈值与保护逻辑与档位无关。
          */
         val AiDescreenOptions = listOf(
             1 to MR.strings.ai_descreen_light,

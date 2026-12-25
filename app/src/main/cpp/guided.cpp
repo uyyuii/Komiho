@@ -283,55 +283,326 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeGuidedDenoise(JNIEnv *env, j
 }
 
 // ============================================================================
-// Komiho (1.9.18/1.9.19): AI 去网点（保线稿）—— nativeDescreen
+// Komiho (1.9.20): AI 去网点（保线稿）—— nativeDescreen
 //
-// 背景: 原稿自带网点纸；AI 2x 会把网点锐化得更硬（实测 2x 输出里网点周期可达 6~12px），
-// 显示缩小后与屏幕像素栅格拍频出摩尔纹/网点感。
-// 1.9.18 第一版用「弱低通 E 的梯度」当线稿掩膜，实测对周期 >=8px 的网点 E 仍有强梯度，
-// 掩膜把网点当线稿全保护起来 → 开启后几乎看不到变化。1.9.19 重写：
-//   1) 半径 r（按图宽自适应: round(W/400)，三档 0.8/1.0/1.25 倍）做 3 次 box 低通得 big：
-//      σ≈r，r>=3 时对 T<=12px 的网点抑制到 3% 以下 → 网点积分成均匀灰；
-//   2) 侧向宽模糊 side = 1 次半径 4r 的 box（σ≈2.3r）≈ 周围纸面/网点平均亮度（忽略细线）；
-//   3) 线稿响应 resp = max(0, side - big)：只有「明显比周围暗的细结构」（线稿、文字、粗黑边）
-//      才为正；网点区 side≈big → resp≈0；大片纯黑/深灰实心区 side≈big → resp≈0（本来就平）；
-//   4) mask = smoothstep(resp, t0=6, t1=18) 再 1px box 软化（响应本身由 σ≈r 的 big 产生，
-//      已经是自然宽的平滑带，无需再做最大滤波膨胀）；
-//   5) 合成 out = mask*Y + (1-mask)*big，RGB 三通道同加 delta=(Yout-Y)，色相守恒。
-// 亮度域处理 → 灰度网点整页成立；彩色页只去亮度网点、保留原有色度。
-// 按 64 行 band 处理（带上下 halo），每 worker 仅 7 个 W×Hb 平面，内存不随页高增长。
+// 背景: 原稿自带网点纸；AI 2x 把网点锐化成 2~6px 的硬点阵，显示缩小后与屏幕像素
+// 栅格拍频出摩尔纹/网点感。1.9.18/1.9.19 两版用「低通 + 连续掩膜」的思路，线上在
+// 真机实测的教训是: 掩膜响应带宽≈低通宽度 → 线两侧留一圈网点；软掩膜把线稿半糊；
+// 低通没排除墨线 → 线旁发灰。整页看起来就是「一团糊 + 网点条纹」。
+// 1.9.20 改为「按结构分类的硬处理」（全在亮度域做，RGB 同加 delta 保色相）:
+//   1) T0 = 3 次 box(r) 低通（σ≈r，r≈W/320×档位）→ 网点被积成均匀灰;
+//   2) 强墨图: |Y - T0| > 55 的像素; 4 连通域分解 → 连通域即「结构/点」:
+//      - 线稿/文字/黑块: 面积 >= 14 或 外接框最长边 >= 5 的连通域; 大域再用二阶矩
+//        各向异性 + 填充率剔除「网点连成的稀疏网」(暗部: 各向同性且填充率低 → 点阵网);
+//        亮部只保留细长线 (高光/反白线) 与紧凑中大型亮块(眼睛高光等)，把白纸/白隙网踢掉;
+//      - 其余小连通域 (单颗网点) 不保护。
+//   3) 保护域向外 2px 约束膨胀 (只吃 |Y-T0|>8 的 AA 边) → 线稿边缘保留原像素;
+//   4) 网点区域门控 H: 未被保护的弱墨像素 (|Y-T0|>24) 做局部密度 (单次 box, 半径 max(2,r/2))
+//      > 2% 才算网点区 —— 白底、平涂、渐变、照片区完全不动 (不被模糊);
+//   5) 平滑色调 T1 = 排除保护域后的归一化低通 (墨线不向周围渗灰) + 保护域周围 band=2r+2
+//      由外向内扩散回填 (消除线旁跨线混色/灰边) → T2;
+//   6) 输出: 保护像素逐字节拷贝原图；H 区像素 RGB 同加 (T2 - Y)；其余像素原样拷贝。
+// 这样线稿像素永不被模糊/半糊，非网点区完全不动，网点区变成均匀灰。
+// 内存: 4 个 float 平面 + 4 个 byte 平面 ≈ 20 B/px；超过 8MP 直接返回原图。
 // 任何失败返回入参 bitmap（Kotlin 侧回落原图），绝不出黑屏/空图。
 // ============================================================================
 namespace {
 
 struct DescreenParams {
-    int r;       // 主 box 半径（3 次 box 低通 σ≈r），侧向宽度 = 4r
-    float t0;    // 线稿响应下限（开始保留原像素）
-    float t1;    // 线稿响应上限（完全保留原像素）
+    int r;     // 主低通 box 半径（3 次 → σ≈r）
+    int band;  // 线稿周围扩散回填带宽
 };
 
-// 按档位与图宽自适应。1.9.18 旧雷达掩膜对 2x 输出的大周期网点无效，这里网点周期随图宽
-// 同比例变化（约 0.2%~0.4% 图宽 × AI 2x 后），r = W/400 对 T<=12px@W=3200 留足余量。
 DescreenParams descreenParams(int level, int W) {
-    const float scale = level <= 1 ? 0.8f : (level == 2 ? 1.0f : 1.25f);
-    int r = static_cast<int>(std::lround((static_cast<double>(W) / 400.0) * scale));
-    r = clampi(r, 3, 14);
-    return {r, 6.0f, 18.0f};
+    const float scale = level <= 1 ? 0.85f : (level == 2 ? 1.0f : 1.25f);
+    int r = static_cast<int>(std::lround((static_cast<double>(W) / 320.0) * scale));
+    r = clampi(r, 3, 12);
+    return {r, 2 * r + 2};
 }
 
-// 对 in(W×Hb) 做 passes 次半径 r 的 box 模糊，结果写 out。a/b/tmp 为 W×Hb 工作缓冲。
-void descreenBlur(const float *in, float *a, float *b, float *tmp, int W, int Hb, int r,
-                  int passes, float *out) {
-    const size_t n = static_cast<size_t>(W) * Hb;
-    std::memcpy(a, in, n * sizeof(float));
-    float *cur = a;
-    float *nxt = b;
-    for (int i = 0; i < passes; ++i) {
-        boxBlur(cur, nxt, tmp, W, Hb, r);
-        float *t = cur;
-        cur = nxt;
-        nxt = t;
+// 原地单次可分离 box filter（边界 clamp）。行/列临时缓冲仅 O(max(W,H))。
+void dsBoxPass(float *buf, int W, int H, int r, std::vector<float> &line) {
+    const int win = 2 * r + 1;
+    const float inv = 1.0f / (static_cast<float>(win) * static_cast<float>(win));
+    for (int y = 0; y < H; ++y) {
+        float *row = buf + static_cast<size_t>(y) * W;
+        float s = 0.0f;
+        for (int k = -r; k <= r; ++k) s += row[clampi(k, 0, W - 1)];
+        for (int x = 0; x < W; ++x) {
+            line[x] = s;
+            s += row[clampi(x + r + 1, 0, W - 1)] - row[clampi(x - r, 0, W - 1)];
+        }
+        for (int x = 0; x < W; ++x) row[x] = line[x];
     }
-    if (cur != out) std::memcpy(out, cur, n * sizeof(float));
+    for (int x = 0; x < W; ++x) {
+        float s = 0.0f;
+        for (int k = -r; k <= r; ++k) s += buf[static_cast<size_t>(clampi(k, 0, H - 1)) * W + x];
+        for (int y = 0; y < H; ++y) {
+            line[y] = s * inv;
+            s += buf[static_cast<size_t>(clampi(y + r + 1, 0, H - 1)) * W + x] -
+                 buf[static_cast<size_t>(clampi(y - r, 0, H - 1)) * W + x];
+        }
+        for (int y = 0; y < H; ++y) buf[static_cast<size_t>(y) * W + x] = line[y];
+    }
+}
+
+// 原地 3 次 box(r) 低通（σ≈r）。
+void dsBlur3(float *buf, int W, int H, int r) {
+    std::vector<float> line(static_cast<size_t>(W > H ? W : H));
+    for (int p = 0; p < 3; ++p) dsBoxPass(buf, W, H, r, line);
+}
+
+// 4 连通域分解 + 结构分类；线稿/文字/黑块写入 protect，单颗网点不写。
+// bright=false 暗部（黑墨）；bright=true 亮部（白隙/高光）。
+void dsClassify(const uint8_t *ink, int W, int H, bool bright, uint8_t *protect, uint8_t *vis,
+                std::vector<int> &comp) {
+    const size_t N = static_cast<size_t>(W) * H;
+    std::memset(vis, 0, N);
+    for (int sy = 0; sy < H; ++sy) {
+        for (int sx = 0; sx < W; ++sx) {
+            const int sp = sy * W + sx;
+            if (!ink[sp] || vis[sp]) continue;
+            comp.clear();
+            comp.push_back(sp);
+            vis[sp] = 1;
+            int minx = sx;
+            int maxx = sx;
+            int miny = sy;
+            int maxy = sy;
+            double sxm = 0.0;
+            double sym = 0.0;
+            for (size_t qi = 0; qi < comp.size(); ++qi) {
+                const int p = comp[qi];
+                const int py = p / W;
+                const int px = p - py * W;
+                sxm += static_cast<double>(px);
+                sym += static_cast<double>(py);
+                if (px < minx) minx = px;
+                if (px > maxx) maxx = px;
+                if (py < miny) miny = py;
+                if (py > maxy) maxy = py;
+                if (px > 0) {
+                    const int q = p - 1;
+                    if (ink[q] && !vis[q]) {
+                        vis[q] = 1;
+                        comp.push_back(q);
+                    }
+                }
+                if (px + 1 < W) {
+                    const int q = p + 1;
+                    if (ink[q] && !vis[q]) {
+                        vis[q] = 1;
+                        comp.push_back(q);
+                    }
+                }
+                if (py > 0) {
+                    const int q = p - W;
+                    if (ink[q] && !vis[q]) {
+                        vis[q] = 1;
+                        comp.push_back(q);
+                    }
+                }
+                if (py + 1 < H) {
+                    const int q = p + W;
+                    if (ink[q] && !vis[q]) {
+                        vis[q] = 1;
+                        comp.push_back(q);
+                    }
+                }
+            }
+            const int area = static_cast<int>(comp.size());
+            const int bw = maxx - minx + 1;
+            const int bh = maxy - miny + 1;
+            bool good = (area >= 14) || (std::max(bw, bh) >= 5);
+            if (good && area > 40) {
+                const double mx = sxm / area;
+                const double my = sym / area;
+                double vx = 0.0;
+                double vy = 0.0;
+                double cxy = 0.0;
+                for (int p : comp) {
+                    const double px = static_cast<double>(p % W);
+                    const double py = static_cast<double>(p / W);
+                    const double dx = px - mx;
+                    const double dy = py - my;
+                    vx += dx * dx;
+                    vy += dy * dy;
+                    cxy += dx * dy;
+                }
+                vx /= area;
+                vy /= area;
+                cxy /= area;
+                const double tr = vx + vy;
+                double disc = tr * tr / 4.0 - (vx * vy - cxy * cxy);
+                if (disc < 0.0) disc = 0.0;
+                disc = std::sqrt(disc);
+                const double l1 = tr / 2.0 + disc;
+                const double l2 = tr / 2.0 - disc;
+                const double aniso = (l1 - l2) / (tr + 1e-6);
+                const double fill = static_cast<double>(area) / static_cast<double>(bw * bh);
+                if (!bright) {
+                    if (aniso < 0.5 && fill < 0.4) good = false;
+                } else {
+                    const bool thin = (fill < 0.5 && aniso > 0.55);
+                    const bool blob = (area >= 30 && area <= 600 && fill >= 0.6 &&
+                                       std::max(bw, bh) <= 40);
+                    if (!(thin || blob)) good = false;
+                }
+            }
+            if (good) {
+                for (int p : comp) protect[p] = 1;
+            }
+        }
+    }
+}
+
+// 约束 8 邻域膨胀 iters 次：只允许进入 allow 为 1 的像素。返回最终缓冲指针。
+uint8_t *dsDilateConstrained(uint8_t *prot, uint8_t *alt, const uint8_t *allow, int W, int H,
+                             int iters) {
+    const size_t N = static_cast<size_t>(W) * H;
+    for (int it = 0; it < iters; ++it) {
+        std::memcpy(alt, prot, N);
+        bool changed = false;
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                const size_t p = static_cast<size_t>(y) * W + x;
+                if (prot[p] || !allow[p]) continue;
+                bool ok = false;
+                for (int dy = -1; dy <= 1 && !ok; ++dy) {
+                    const int ny = y + dy;
+                    if (ny < 0 || ny >= H) continue;
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = x + dx;
+                        if (nx < 0 || nx >= W) continue;
+                        if (prot[static_cast<size_t>(ny) * W + nx]) {
+                            ok = true;
+                            break;
+                        }
+                    }
+                }
+                if (ok) {
+                    alt[p] = 1;
+                    changed = true;
+                }
+            }
+        }
+        uint8_t *t = prot;
+        prot = alt;
+        alt = t;
+        if (!changed) break;
+    }
+    return prot;
+}
+
+// 二值图 chamfer(3-4) 距离变换（距最近 mask 像素），上限 cap+2。
+void dsChamfer(const uint8_t *M, float *dist, int W, int H, float cap) {
+    const size_t n = static_cast<size_t>(W) * H;
+    const float inf = cap + 2.0f;
+    for (size_t i = 0; i < n; ++i) dist[i] = M[i] ? 0.0f : inf;
+    const float a = 1.0f;
+    const float b = 1.414214f;
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const size_t p = static_cast<size_t>(y) * W + x;
+            float v = dist[p];
+            if (v == 0.0f) continue;
+            if (x > 0) {
+                const float c = dist[p - 1] + a;
+                if (c < v) v = c;
+            }
+            if (y > 0) {
+                float c = dist[p - W] + a;
+                if (c < v) v = c;
+                if (x > 0) {
+                    c = dist[p - W - 1] + b;
+                    if (c < v) v = c;
+                }
+                if (x < W - 1) {
+                    c = dist[p - W + 1] + b;
+                    if (c < v) v = c;
+                }
+            }
+            dist[p] = v < inf ? v : inf;
+        }
+    }
+    for (int y = H - 1; y >= 0; --y) {
+        for (int x = W - 1; x >= 0; --x) {
+            const size_t p = static_cast<size_t>(y) * W + x;
+            float v = dist[p];
+            if (v == 0.0f) continue;
+            if (x < W - 1) {
+                const float c = dist[p + 1] + a;
+                if (c < v) v = c;
+            }
+            if (y < H - 1) {
+                float c = dist[p + W] + a;
+                if (c < v) v = c;
+                if (x < W - 1) {
+                    c = dist[p + W + 1] + b;
+                    if (c < v) v = c;
+                }
+                if (x > 0) {
+                    c = dist[p + W - 1] + b;
+                    if (c < v) v = c;
+                }
+            }
+            dist[p] = v < inf ? v : inf;
+        }
+    }
+}
+
+// 把 T 中距掩膜 ≤ band 的像素用「从带外向内」逐圈扩散的值覆盖（T 原地更新）。
+// 目的: 低通估色调时线两侧会跨线混色（白底/灰网点交界出现灰边），带内用本侧外推值替代。
+void dsFillBand(float *T, const float *dist, uint8_t *state, int W, int H, int band) {
+    const size_t n = static_cast<size_t>(W) * H;
+    for (size_t i = 0; i < n; ++i) state[i] = dist[i] > static_cast<float>(band) ? 1 : 0;
+    std::vector<size_t> upIdx;
+    std::vector<float> upVal;
+    upIdx.reserve(n / 8 + 64);
+    upVal.reserve(n / 8 + 64);
+    for (int it = 0; it < band; ++it) {
+        upIdx.clear();
+        upVal.clear();
+        for (int y = 0; y < H; ++y) {
+            const size_t row = static_cast<size_t>(y) * W;
+            const size_t rowU = static_cast<size_t>(y > 0 ? y - 1 : 0) * W;
+            const size_t rowD = static_cast<size_t>(y + 1 < H ? y + 1 : H - 1) * W;
+            for (int x = 0; x < W; ++x) {
+                const size_t p = row + x;
+                if (state[p]) continue;
+                const int xm = x > 0 ? x - 1 : 0;
+                const int xp = x + 1 < W ? x + 1 : W - 1;
+                float s = 0.0f;
+                int c = 0;
+                size_t q = rowU + xm;
+                if (state[q]) { s += T[q]; ++c; }
+                q = rowU + x;
+                if (state[q]) { s += T[q]; ++c; }
+                q = rowU + xp;
+                if (state[q]) { s += T[q]; ++c; }
+                q = row + xm;
+                if (state[q]) { s += T[q]; ++c; }
+                q = row + xp;
+                if (state[q]) { s += T[q]; ++c; }
+                q = rowD + xm;
+                if (state[q]) { s += T[q]; ++c; }
+                q = rowD + x;
+                if (state[q]) { s += T[q]; ++c; }
+                q = rowD + xp;
+                if (state[q]) { s += T[q]; ++c; }
+                if (c > 0) {
+                    upIdx.push_back(p);
+                    upVal.push_back(s / static_cast<float>(c));
+                }
+            }
+        }
+        if (upIdx.empty()) break;
+        for (size_t k = 0; k < upIdx.size(); ++k) {
+            T[upIdx[k]] = upVal[k];
+            state[upIdx[k]] = 1;
+        }
+    }
 }
 
 }  // namespace
@@ -352,6 +623,11 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeDescreen(JNIEnv *env, jobjec
     const int W = static_cast<int>(info.width);
     const int H = static_cast<int>(info.height);
     if (W < 64 || H < 64) return bitmap;
+    const size_t N = static_cast<size_t>(W) * static_cast<size_t>(H);
+    if (N > 8000000u) {
+        LOGI("descreen skip: %dx%d too large", W, H);
+        return bitmap;
+    }
 
     void *pixels = nullptr;
     if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
@@ -406,91 +682,119 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeDescreen(JNIEnv *env, jobjec
     const size_t dstStride = outInfo.stride;
 
     const DescreenParams P = descreenParams(level, W);
-    const int sideR = 4 * P.r;
-    // halo: big(3r) 与 side(4r 一次) 的支撑取大者 4r，加 1px 掩膜软化与 2 行余量。
-    const int halo = sideR + 4;
-    const int bandH = 64;
-    const int nBands = (H + bandH - 1) / bandH;
-    int nWorkers = static_cast<int>(std::thread::hardware_concurrency());
-    if (nWorkers <= 0) nWorkers = 1;
-    nWorkers = std::min(nWorkers, 4);
-    nWorkers = std::min(nWorkers, nBands);
 
-    std::atomic<int> nextBand{0};
-    auto worker = [&]() {
-        for (;;) {
-            const int band = nextBand.fetch_add(1);
-            if (band >= nBands) return;
-            const int y0 = band * bandH;
-            const int y1 = std::min(y0 + bandH, H);
-            const int n = y1 - y0;
-            const int e0 = clampi(y0 - halo, 0, H - 1);
-            const int e1 = clampi(y1 + halo - 1, 0, H - 1);
-            const int Hb = e1 - e0 + 1;
-            const int off = y0 - e0;
-            const size_t plane = static_cast<size_t>(W) * Hb;
+    std::vector<float> Y(N), T(N), S1(N), S2(N);
+    std::vector<uint8_t> bProtect(N), bA(N), bB(N), bH(N);
+    std::vector<int> comp;
+    comp.reserve(4096);
 
-            std::vector<float> Y(plane), big(plane), side(plane), mask(plane);
-            std::vector<float> a(plane), b(plane), tmp(plane);
+    // 亮度平面。
+    for (int y = 0; y < H; ++y) {
+        const uint8_t *row = src + static_cast<size_t>(y) * srcStride;
+        float *yr = Y.data() + static_cast<size_t>(y) * W;
+        for (int x = 0; x < W; ++x) {
+            yr[x] = 0.299f * row[x * 4 + 0] + 0.587f * row[x * 4 + 1] + 0.114f * row[x * 4 + 2];
+        }
+    }
 
-            for (int y = 0; y < Hb; ++y) {
-                const uint8_t *row =
-                    src + static_cast<size_t>(clampi(e0 + y, 0, H - 1)) * srcStride;
-                float *yRow = &Y[static_cast<size_t>(y) * W];
-                for (int x = 0; x < W; ++x) {
-                    yRow[x] = 0.299f * row[x * 4 + 0] + 0.587f * row[x * 4 + 1] +
-                              0.114f * row[x * 4 + 2];
-                }
-            }
+    // 1) 初始低通色调 T0。
+    std::memcpy(T.data(), Y.data(), N * sizeof(float));
+    dsBlur3(T.data(), W, H, P.r);
 
-            // 1) 网点积分低通（σ≈r，3 次 box）。
-            descreenBlur(Y.data(), a.data(), b.data(), tmp.data(), W, Hb, P.r, 3, big.data());
-            // 2) 侧向宽模糊（σ≈2.3r）≈ 周围纸面/网点平均亮度，作为线稿检测的「局部背景」。
-            descreenBlur(Y.data(), a.data(), b.data(), tmp.data(), W, Hb, sideR, 1, side.data());
-            // 3) 线稿响应 = max(0, side - big)：只有明显暗于周围背景的细结构（线稿/文字）才为正；
-            //    网点区与实心深色区 side≈big → 响应≈0，不进入保护掩膜。
-            for (size_t i = 0; i < plane; ++i) {
-                const float v = side[i] - big[i];
-                float m = (v - P.t0) / (P.t1 - P.t0);
-                m = m < 0.0f ? 0.0f : (m > 1.0f ? 1.0f : m);
-                mask[i] = m * m * (3.0f - 2.0f * m);
-            }
-            // 4) 掩膜软化 1px（写入 side 复用缓冲）。
-            boxBlur(mask.data(), side.data(), tmp.data(), W, Hb, 1);
+    // 2) 强墨连通域分类：线稿/文字/黑块 → bProtect。
+    const float kStrong = 55.0f;
+    for (int pol = 0; pol < 2; ++pol) {
+        if (pol == 0) {
+            for (size_t i = 0; i < N; ++i) bA[i] = (T[i] - Y[i]) > kStrong ? 1 : 0;
+        } else {
+            for (size_t i = 0; i < N; ++i) bA[i] = (Y[i] - T[i]) > kStrong ? 1 : 0;
+        }
+        dsClassify(bA.data(), W, H, pol == 1, bProtect.data(), bB.data(), comp);
+    }
 
-            // 5) 合成（只写本 band 的输出行）。
-            for (int y = 0; y < n; ++y) {
-                const int sy = clampi(y0 + y, 0, H - 1);
-                const uint8_t *sRow = src + static_cast<size_t>(sy) * srcStride;
-                uint8_t *dRow = dst + static_cast<size_t>(sy) * dstStride;
-                const size_t eb = static_cast<size_t>(off + y) * W;
-                for (int x = 0; x < W; ++x) {
-                    const size_t i = eb + x;
-                    const float yy = Y[i];
-                    const float m = side[i];
-                    const float yOut = m * yy + (1.0f - m) * big[i];
-                    const float delta = yOut - yy;
-                    for (int c = 0; c < 3; ++c) {
-                        const float v = static_cast<float>(sRow[x * 4 + c]) + delta;
-                        dRow[x * 4 + c] =
-                            static_cast<uint8_t>(clampi(static_cast<int>(v + 0.5f), 0, 255));
+    // 3) 保护域向外 2px 约束膨胀（只吃 AA 边像素）。
+    for (size_t i = 0; i < N; ++i) {
+        bA[i] = std::fabs(Y[i] - T[i]) > 8.0f ? 1 : 0;
+    }
+    uint8_t *protPtr = dsDilateConstrained(bProtect.data(), bB.data(), bA.data(), W, H, 2);
+    if (protPtr != bProtect.data()) std::memcpy(bProtect.data(), protPtr, N);
+    const uint8_t *protect = bProtect.data();
+
+    // 4) 网点区域门控 H：未保护的弱墨像素局部密度 > 2%。
+    const float kWeak = 24.0f;
+    for (size_t i = 0; i < N; ++i) {
+        S1[i] = (!protect[i] && std::fabs(Y[i] - T[i]) > kWeak) ? 1.0f : 0.0f;
+    }
+    {
+        std::vector<float> line(static_cast<size_t>(W > H ? W : H));
+        dsBoxPass(S1.data(), W, H, std::max(2, P.r / 2), line);
+    }
+    for (size_t i = 0; i < N; ++i) bH[i] = S1[i] > 0.02f ? 1 : 0;
+
+    // 5) 排除保护域（1px 扩张）后的归一化低通 T1。
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const size_t p = static_cast<size_t>(y) * W + x;
+            bool near = false;
+            for (int dy = -1; dy <= 1 && !near; ++dy) {
+                const int ny = y + dy;
+                if (ny < 0 || ny >= H) continue;
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int nx = x + dx;
+                    if (nx < 0 || nx >= W) continue;
+                    if (protect[static_cast<size_t>(ny) * W + nx]) {
+                        near = true;
+                        break;
                     }
-                    dRow[x * 4 + 3] = sRow[x * 4 + 3];
                 }
+            }
+            const float w = near ? 0.0f : 1.0f;
+            S1[p] = Y[p] * w;
+            S2[p] = w;
+        }
+    }
+    dsBlur3(S1.data(), W, H, P.r);
+    dsBlur3(S2.data(), W, H, P.r);
+    for (size_t i = 0; i < N; ++i) {
+        const float den = S2[i];
+        T[i] = den > 0.05f ? S1[i] / den : T[i];
+    }
+
+    // 6) 保护域周围 band 内用本侧外推值回填（消除跨线混色与灰边）。
+    dsChamfer(protect, S1.data(), W, H, static_cast<float>(P.band));
+    dsFillBand(T.data(), S1.data(), bA.data(), W, H, P.band);
+
+    // 7) 输出: 保护像素/非网点区逐字节拷贝原图；网点区 RGB 同加 delta 保色相。
+    for (int y = 0; y < H; ++y) {
+        const uint8_t *sRow = src + static_cast<size_t>(y) * srcStride;
+        uint8_t *dRow = dst + static_cast<size_t>(y) * dstStride;
+        const size_t base = static_cast<size_t>(y) * W;
+        for (int x = 0; x < W; ++x) {
+            const size_t i = base + x;
+            if (protect[i] || !bH[i]) {
+                dRow[x * 4 + 0] = sRow[x * 4 + 0];
+                dRow[x * 4 + 1] = sRow[x * 4 + 1];
+                dRow[x * 4 + 2] = sRow[x * 4 + 2];
+                dRow[x * 4 + 3] = sRow[x * 4 + 3];
+            } else {
+                const float yv = 0.299f * sRow[x * 4 + 0] + 0.587f * sRow[x * 4 + 1] +
+                                 0.114f * sRow[x * 4 + 2];
+                const float delta = T[i] - yv;
+                for (int c = 0; c < 3; ++c) {
+                    const int v = static_cast<int>(static_cast<float>(sRow[x * 4 + c]) + delta + 0.5f);
+                    dRow[x * 4 + c] = static_cast<uint8_t>(clampi(v, 0, 255));
+                }
+                dRow[x * 4 + 3] = sRow[x * 4 + 3];
             }
         }
-    };
-    std::vector<std::thread> threads;
-    for (int i = 1; i < nWorkers; ++i) threads.emplace_back(worker);
-    worker();
-    for (auto &th : threads) th.join();
+    }
 
     AndroidBitmap_unlockPixels(env, bitmap);
     AndroidBitmap_unlockPixels(env, outBitmap);
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - start)
                         .count();
-    LOGI("descreen level=%d %dx%d %lldms threads=%d", static_cast<int>(level), W, H,
-         static_cast<long long>(ms), nWorkers);
+    LOGI("descreen v3 level=%d %dx%d r=%d band=%d %lldms", static_cast<int>(level), W, H, P.r,
+         P.band, static_cast<long long>(ms));
     return outBitmap;
 }

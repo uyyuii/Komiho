@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.20" changeDate="December 25,2026">
+        <changelogtext>[b]Komiho 1.9.20[/b]</changelogtext>
+        <changelogtext>[b]修复[/b] AI「去网点（保线稿）」把整页弄糊且网点仍在：彻底重写为按结构分类处理——识别线稿/文字/黑块后这些像素原样保留（不再软混合、不再模糊），只把真正的网点区域替换为均匀灰；白底、平涂、渐变等非网点区域完全不动；同时排除墨线再估算色调并对线边扩散回填，去掉线两侧的灰边与残留网点</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.19" changeDate="December 25,2026">
         <changelogtext>[b]Komiho 1.9.19[/b]</changelogtext>
         <changelogtext>[b]修复[/b] 一进 app 还没进入 WebDAV 就在后台加载所有 WebDAV 来源的全部封面：现在来源卡片页只读已有缓存、绝不触发封面生成；进入某个来源后才加载该来源的文件夹与书籍封面，进入哪个子文件夹就加载哪一层的封面，多级目录同理；离开目录时尚未执行的封面任务会立即作废</changelogtext>

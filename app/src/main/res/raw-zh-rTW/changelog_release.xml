@@ -5,6 +5,10 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.20" changeDate="December 25,2026">
+        <changelogtext>[b]Komiho 1.9.20[/b]</changelogtext>
+        <changelogtext>[b]修復[/b] AI「去網點（保線稿）」把整頁弄糊且網點仍在：徹底重寫為按結構分類處理——辨識線稿/文字/黑塊後這些像素原樣保留（不再軟混合、不再模糊），只把真正的網點區域替換為均勻灰；白底、平塗、漸層等非網點區域完全不動；同時排除墨線再估算色調並對線邊擴散回填，去掉線兩側的灰邊與殘留網點</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.19" changeDate="December 25,2026">
         <changelogtext>[b]Komiho 1.9.19[/b]</changelogtext>
         <changelogtext>[b]修復[/b] 一進 app 還沒進入 WebDAV 就在背景載入所有 WebDAV 來源的全部封面：現在來源卡片頁只讀已有快取、絕不觸發封面產生；進入某個來源後才載入該來源的資料夾與書籍封面，進入哪個子資料夾就載入哪一層的封面，多層目錄同理；離開目錄時尚未執行的封面任務會立即作廢</changelogtext>

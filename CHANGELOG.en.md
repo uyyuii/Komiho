@@ -1,5 +1,9 @@
 # Komiho Changelog
 
+## v1.9.20 (2026-12-25)
+
+- Fixed AI "Descreen (keep line art)" blurring the whole page while halftone dots remained: rewrote it as structure classification — line art, text and solid blacks are detected and copied pixel-for-pixel (no soft blending, no blurring), and only genuine halftone regions are replaced with flat gray; white paper, flat fills and gradients are left completely untouched; tone is re-estimated with ink excluded and extrapolated around lines to remove gray halos and leftover dots beside strokes
+
 ## v1.9.19 (2026-12-25)
 
 - Fixed all WebDAV source covers starting to load in the background at app launch, before entering any WebDAV source: the source cards page now only reads existing cached covers and never starts generation; entering a source loads that source's folder and book covers, entering a subfolder loads that folder's covers, and deeper levels work the same way; pending cover jobs are discarded when leaving a folder

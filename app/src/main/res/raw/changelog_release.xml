@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.21" changeDate="December 25,2026">
+        <changelogtext>[b]Komiho 1.9.21[/b]</changelogtext>
+        <changelogtext>[b]修复[/b] 修复 AI「去网点（保线稿）」在大图上完全不起作用（1.9.20 回归）：1.9.20 为控内存给去网点加了「超过 800 万像素就跳过」的门槛，而 AI 2x 输出普通页常达 900~1200 万像素、条漫页常见 2000~3200 万像素，导致去网点实际上被整页跳过、画面毫无变化；现改为条带分块处理，峰值内存不变，任意尺寸（含超长条漫）都正常生效</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.20" changeDate="December 25,2026">
         <changelogtext>[b]Komiho 1.9.20[/b]</changelogtext>
         <changelogtext>[b]修复[/b] AI「去网点（保线稿）」把整页弄糊且网点仍在：彻底重写为按结构分类处理——识别线稿/文字/黑块后这些像素原样保留（不再软混合、不再模糊），只把真正的网点区域替换为均匀灰；白底、平涂、渐变等非网点区域完全不动；同时排除墨线再估算色调并对线边扩散回填，去掉线两侧的灰边与残留网点</changelogtext>

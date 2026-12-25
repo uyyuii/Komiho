@@ -1,5 +1,9 @@
 # Komiho Changelog
 
+## v1.9.21 (2026-12-25)
+
+- Fixed AI "Descreen (keep line art)" doing nothing on large images (1.9.20 regression): the 1.9.20 memory guard skipped any enhanced image above 8 megapixels, while AI 2x output is typically 9–12 MP for regular pages and 20–32 MP for webtoon strips, so the filter was effectively skipped page-wide with no visible change. It now runs in memory-bounded stripes, keeping the same peak memory while applying to images of any size (including very tall webtoon strips)
+
 ## v1.9.20 (2026-12-25)
 
 - Fixed AI "Descreen (keep line art)" blurring the whole page while halftone dots remained: rewrote it as structure classification — line art, text and solid blacks are detected and copied pixel-for-pixel (no soft blending, no blurring), and only genuine halftone regions are replaced with flat gray; white paper, flat fills and gradients are left completely untouched; tone is re-estimated with ink excluded and extrapolated around lines to remove gray halos and leftover dots beside strokes

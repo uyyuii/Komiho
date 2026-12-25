@@ -303,7 +303,7 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeGuidedDenoise(JNIEnv *env, j
 //      由外向内扩散回填 (消除线旁跨线混色/灰边) → T2;
 //   6) 输出: 保护像素逐字节拷贝原图；H 区像素 RGB 同加 (T2 - Y)；其余像素原样拷贝。
 // 这样线稿像素永不被模糊/半糊，非网点区完全不动，网点区变成均匀灰。
-// 内存: 4 个 float 平面 + 4 个 byte 平面 ≈ 20 B/px；超过 8MP 直接返回原图。
+// 内存: 条带分块（每条约 2.5MP，20 B/px → 峰值约 50MB），任意尺寸（含 32MP 条漫）都生效。
 // 任何失败返回入参 bitmap（Kotlin 侧回落原图），绝不出黑屏/空图。
 // ============================================================================
 namespace {
@@ -605,6 +605,125 @@ void dsFillBand(float *T, const float *dist, uint8_t *state, int W, int H, int b
     }
 }
 
+
+// 单条带（上下已含 pad 余量 y0..y1）跑完整条去网点流水线，只写出 [outY0, outY1) 行。
+// 目的: 支持大图（条漫 AI 2x 可达 32MP）—— 整幅 float 平面要 20B/px，按条带切分后
+// 峰值内存固定 ≈ 20B × W × (stripe + 2*pad)。pad 覆盖 3 次 box 低通的传播(3r) +
+// 保护域扩张与回填带宽(band)，条带中心的输出与整幅处理一致。
+void dsProcessStripe(const uint8_t *src, size_t srcStride, int W, int y0, int y1,
+                     uint8_t *dst, size_t dstStride, int outY0, int outY1,
+                     const DescreenParams &P) {
+    const int Hb = y1 - y0;
+    const size_t N = static_cast<size_t>(W) * static_cast<size_t>(Hb);
+    std::vector<float> Y(N), T(N), S1(N), S2(N);
+    std::vector<uint8_t> bProtect(N, 0), bA(N), bB(N), bH(N);
+    std::vector<int> comp;
+    comp.reserve(4096);
+
+    for (int y = 0; y < Hb; ++y) {
+        const uint8_t *row = src + static_cast<size_t>(y0 + y) * srcStride;
+        float *yr = Y.data() + static_cast<size_t>(y) * W;
+        for (int x = 0; x < W; ++x) {
+            yr[x] = 0.299f * row[x * 4 + 0] + 0.587f * row[x * 4 + 1] +
+                    0.114f * row[x * 4 + 2];
+        }
+    }
+
+    // 1) 初始低通色调 T0。
+    std::memcpy(T.data(), Y.data(), N * sizeof(float));
+    dsBlur3(T.data(), W, Hb, P.r);
+
+    // 2) 强墨连通域分类：线稿/文字/黑块 → bProtect。
+    const float kStrong = 55.0f;
+    for (int pol = 0; pol < 2; ++pol) {
+        if (pol == 0) {
+            for (size_t i = 0; i < N; ++i) bA[i] = (T[i] - Y[i]) > kStrong ? 1 : 0;
+        } else {
+            for (size_t i = 0; i < N; ++i) bA[i] = (Y[i] - T[i]) > kStrong ? 1 : 0;
+        }
+        dsClassify(bA.data(), W, Hb, pol == 1, bProtect.data(), bB.data(), comp);
+    }
+
+    // 3) 保护域向外 2px 约束膨胀（只吃 AA 边像素）。
+    for (size_t i = 0; i < N; ++i) {
+        bA[i] = std::fabs(Y[i] - T[i]) > 8.0f ? 1 : 0;
+    }
+    uint8_t *protPtr = dsDilateConstrained(bProtect.data(), bB.data(), bA.data(), W, Hb, 2);
+    if (protPtr != bProtect.data()) std::memcpy(bProtect.data(), protPtr, N);
+    const uint8_t *protect = bProtect.data();
+
+    // 4) 网点区域门控 H：未保护的弱墨像素局部密度 > 2%。
+    const float kWeak = 24.0f;
+    for (size_t i = 0; i < N; ++i) {
+        S1[i] = (!protect[i] && std::fabs(Y[i] - T[i]) > kWeak) ? 1.0f : 0.0f;
+    }
+    {
+        std::vector<float> line(static_cast<size_t>(W > Hb ? W : Hb));
+        dsBoxPass(S1.data(), W, Hb, std::max(2, P.r / 2), line);
+    }
+    for (size_t i = 0; i < N; ++i) bH[i] = S1[i] > 0.02f ? 1 : 0;
+
+    // 5) 排除保护域（1px 扩张）后的归一化低通 T1。
+    for (int y = 0; y < Hb; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const size_t p = static_cast<size_t>(y) * W + x;
+            bool near = false;
+            for (int dy = -1; dy <= 1 && !near; ++dy) {
+                const int ny = y + dy;
+                if (ny < 0 || ny >= Hb) continue;
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int nx = x + dx;
+                    if (nx < 0 || nx >= W) continue;
+                    if (protect[static_cast<size_t>(ny) * W + nx]) {
+                        near = true;
+                        break;
+                    }
+                }
+            }
+            const float w = near ? 0.0f : 1.0f;
+            S1[p] = Y[p] * w;
+            S2[p] = w;
+        }
+    }
+    dsBlur3(S1.data(), W, Hb, P.r);
+    dsBlur3(S2.data(), W, Hb, P.r);
+    for (size_t i = 0; i < N; ++i) {
+        const float den = S2[i];
+        T[i] = den > 0.05f ? S1[i] / den : T[i];
+    }
+
+    // 6) 保护域周围 band 内用本侧外推值回填（消除跨线混色与灰边）。
+    dsChamfer(protect, S1.data(), W, Hb, static_cast<float>(P.band));
+    dsFillBand(T.data(), S1.data(), bA.data(), W, Hb, P.band);
+
+    // 7) 输出: 保护像素/非网点区逐字节拷贝原图；网点区 RGB 同加 delta 保色相。
+    for (int y = outY0; y < outY1; ++y) {
+        const int ly = y - y0;
+        const uint8_t *sRow = src + static_cast<size_t>(y) * srcStride;
+        uint8_t *dRow = dst + static_cast<size_t>(y) * dstStride;
+        const size_t base = static_cast<size_t>(ly) * W;
+        for (int x = 0; x < W; ++x) {
+            const size_t i = base + x;
+            if (protect[i] || !bH[i]) {
+                dRow[x * 4 + 0] = sRow[x * 4 + 0];
+                dRow[x * 4 + 1] = sRow[x * 4 + 1];
+                dRow[x * 4 + 2] = sRow[x * 4 + 2];
+                dRow[x * 4 + 3] = sRow[x * 4 + 3];
+            } else {
+                const float yv = 0.299f * sRow[x * 4 + 0] + 0.587f * sRow[x * 4 + 1] +
+                                 0.114f * sRow[x * 4 + 2];
+                const float delta = T[i] - yv;
+                for (int c = 0; c < 3; ++c) {
+                    const int v =
+                        static_cast<int>(static_cast<float>(sRow[x * 4 + c]) + delta + 0.5f);
+                    dRow[x * 4 + c] = static_cast<uint8_t>(clampi(v, 0, 255));
+                }
+                dRow[x * 4 + 3] = sRow[x * 4 + 3];
+            }
+        }
+    }
+}
+
 }  // namespace
 
 extern "C" JNIEXPORT jobject JNICALL
@@ -623,12 +742,6 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeDescreen(JNIEnv *env, jobjec
     const int W = static_cast<int>(info.width);
     const int H = static_cast<int>(info.height);
     if (W < 64 || H < 64) return bitmap;
-    const size_t N = static_cast<size_t>(W) * static_cast<size_t>(H);
-    if (N > 8000000u) {
-        LOGI("descreen skip: %dx%d too large", W, H);
-        return bitmap;
-    }
-
     void *pixels = nullptr;
     if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
         LOGE("descreen: lock input failed");
@@ -683,110 +796,18 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeDescreen(JNIEnv *env, jobjec
 
     const DescreenParams P = descreenParams(level, W);
 
-    std::vector<float> Y(N), T(N), S1(N), S2(N);
-    std::vector<uint8_t> bProtect(N), bA(N), bB(N), bH(N);
-    std::vector<int> comp;
-    comp.reserve(4096);
-
-    // 亮度平面。
-    for (int y = 0; y < H; ++y) {
-        const uint8_t *row = src + static_cast<size_t>(y) * srcStride;
-        float *yr = Y.data() + static_cast<size_t>(y) * W;
-        for (int x = 0; x < W; ++x) {
-            yr[x] = 0.299f * row[x * 4 + 0] + 0.587f * row[x * 4 + 1] + 0.114f * row[x * 4 + 2];
-        }
-    }
-
-    // 1) 初始低通色调 T0。
-    std::memcpy(T.data(), Y.data(), N * sizeof(float));
-    dsBlur3(T.data(), W, H, P.r);
-
-    // 2) 强墨连通域分类：线稿/文字/黑块 → bProtect。
-    const float kStrong = 55.0f;
-    for (int pol = 0; pol < 2; ++pol) {
-        if (pol == 0) {
-            for (size_t i = 0; i < N; ++i) bA[i] = (T[i] - Y[i]) > kStrong ? 1 : 0;
-        } else {
-            for (size_t i = 0; i < N; ++i) bA[i] = (Y[i] - T[i]) > kStrong ? 1 : 0;
-        }
-        dsClassify(bA.data(), W, H, pol == 1, bProtect.data(), bB.data(), comp);
-    }
-
-    // 3) 保护域向外 2px 约束膨胀（只吃 AA 边像素）。
-    for (size_t i = 0; i < N; ++i) {
-        bA[i] = std::fabs(Y[i] - T[i]) > 8.0f ? 1 : 0;
-    }
-    uint8_t *protPtr = dsDilateConstrained(bProtect.data(), bB.data(), bA.data(), W, H, 2);
-    if (protPtr != bProtect.data()) std::memcpy(bProtect.data(), protPtr, N);
-    const uint8_t *protect = bProtect.data();
-
-    // 4) 网点区域门控 H：未保护的弱墨像素局部密度 > 2%。
-    const float kWeak = 24.0f;
-    for (size_t i = 0; i < N; ++i) {
-        S1[i] = (!protect[i] && std::fabs(Y[i] - T[i]) > kWeak) ? 1.0f : 0.0f;
-    }
-    {
-        std::vector<float> line(static_cast<size_t>(W > H ? W : H));
-        dsBoxPass(S1.data(), W, H, std::max(2, P.r / 2), line);
-    }
-    for (size_t i = 0; i < N; ++i) bH[i] = S1[i] > 0.02f ? 1 : 0;
-
-    // 5) 排除保护域（1px 扩张）后的归一化低通 T1。
-    for (int y = 0; y < H; ++y) {
-        for (int x = 0; x < W; ++x) {
-            const size_t p = static_cast<size_t>(y) * W + x;
-            bool near = false;
-            for (int dy = -1; dy <= 1 && !near; ++dy) {
-                const int ny = y + dy;
-                if (ny < 0 || ny >= H) continue;
-                for (int dx = -1; dx <= 1; ++dx) {
-                    const int nx = x + dx;
-                    if (nx < 0 || nx >= W) continue;
-                    if (protect[static_cast<size_t>(ny) * W + nx]) {
-                        near = true;
-                        break;
-                    }
-                }
-            }
-            const float w = near ? 0.0f : 1.0f;
-            S1[p] = Y[p] * w;
-            S2[p] = w;
-        }
-    }
-    dsBlur3(S1.data(), W, H, P.r);
-    dsBlur3(S2.data(), W, H, P.r);
-    for (size_t i = 0; i < N; ++i) {
-        const float den = S2[i];
-        T[i] = den > 0.05f ? S1[i] / den : T[i];
-    }
-
-    // 6) 保护域周围 band 内用本侧外推值回填（消除跨线混色与灰边）。
-    dsChamfer(protect, S1.data(), W, H, static_cast<float>(P.band));
-    dsFillBand(T.data(), S1.data(), bA.data(), W, H, P.band);
-
-    // 7) 输出: 保护像素/非网点区逐字节拷贝原图；网点区 RGB 同加 delta 保色相。
-    for (int y = 0; y < H; ++y) {
-        const uint8_t *sRow = src + static_cast<size_t>(y) * srcStride;
-        uint8_t *dRow = dst + static_cast<size_t>(y) * dstStride;
-        const size_t base = static_cast<size_t>(y) * W;
-        for (int x = 0; x < W; ++x) {
-            const size_t i = base + x;
-            if (protect[i] || !bH[i]) {
-                dRow[x * 4 + 0] = sRow[x * 4 + 0];
-                dRow[x * 4 + 1] = sRow[x * 4 + 1];
-                dRow[x * 4 + 2] = sRow[x * 4 + 2];
-                dRow[x * 4 + 3] = sRow[x * 4 + 3];
-            } else {
-                const float yv = 0.299f * sRow[x * 4 + 0] + 0.587f * sRow[x * 4 + 1] +
-                                 0.114f * sRow[x * 4 + 2];
-                const float delta = T[i] - yv;
-                for (int c = 0; c < 3; ++c) {
-                    const int v = static_cast<int>(static_cast<float>(sRow[x * 4 + c]) + delta + 0.5f);
-                    dRow[x * 4 + c] = static_cast<uint8_t>(clampi(v, 0, 255));
-                }
-                dRow[x * 4 + 3] = sRow[x * 4 + 3];
-            }
-        }
+    // 条带大小: 目标每条约 2.5MP（峰值内存约 50MB）；pad 覆盖 3 次 box 低通(3r) +
+    // 保护域回填带宽(band) + 余量。旧版 8MP 整幅门槛会把条漫 2x(常见 10~32MP)整页跳过，
+    // 导致「打开去网点完全没效果」，故改为分块后不再限制总尺寸。
+    const int pad = 5 * P.r + 12;
+    int stripe = static_cast<int>(2500000 / (W > 0 ? W : 1));
+    if (stripe < 128) stripe = 128;
+    if (stripe > 1024) stripe = 1024;
+    for (int by0 = 0; by0 < H; by0 += stripe) {
+        const int by1 = std::min(H, by0 + stripe);
+        const int y0 = std::max(0, by0 - pad);
+        const int y1 = std::min(H, by1 + pad);
+        dsProcessStripe(src, srcStride, W, y0, y1, dst, dstStride, by0, by1, P);
     }
 
     AndroidBitmap_unlockPixels(env, bitmap);
@@ -794,7 +815,7 @@ Java_eu_kanade_tachiyomi_util_MihonSyEnhancer_nativeDescreen(JNIEnv *env, jobjec
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - start)
                         .count();
-    LOGI("descreen v3 level=%d %dx%d r=%d band=%d %lldms", static_cast<int>(level), W, H, P.r,
-         P.band, static_cast<long long>(ms));
+    LOGI("descreen v4 level=%d %dx%d r=%d band=%d stripe=%d %lldms", static_cast<int>(level), W, H,
+         P.r, P.band, stripe, static_cast<long long>(ms));
     return outBitmap;
 }

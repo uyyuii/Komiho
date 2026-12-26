@@ -83,11 +83,27 @@ fun String.compareToNaturalPinyin(other: String): Int {
                 if (nn != 0) nn else x.text.length.compareTo(y.text.length)
             }
             x.isDigit != y.isDigit -> if (x.isDigit) -1 else 1
-            else -> pinyinCollator.compare(x.text, y.text)
+            else -> compareNaturalNonDigitToken(x.text, y.text)
         }
         if (cmp != 0) return cmp
     }
     return a.size.compareTo(b.size)
+}
+
+/**
+ * 1.9.24：非数字段比较。
+ * 纯 ASCII 段（字母/标点/后缀）按大小写不敏感码点比较——与自然排序比较器（natsort）同口径，
+ * 保证 `0001.jpg` 排在 `0001[0].jpg` 前面（`.` 0x2E < `[` 0x5B）；
+ * 原实现对该段一律走中文 Collator，Collator 对标点（`_` `[` `]` 等）的权重与直觉不一致，
+ * 会出现 `0001[0].jpg` 或 `0001_3.jpg` 排在 `0001.jpg` 前的情况。
+ * 只有含非 ASCII（中文等）的段才继续用拼音 Collator。
+ */
+private fun compareNaturalNonDigitToken(a: String, b: String): Int {
+    if (a.all { it.code < 128 } && b.all { it.code < 128 }) {
+        val c = a.lowercase(Locale.ROOT).compareTo(b.lowercase(Locale.ROOT))
+        return if (c != 0) c else a.compareTo(b)
+    }
+    return pinyinCollator.compare(a, b)
 }
 
 /** 供 [kotlin.comparisons.compareBy] 等使用的 [String] 比较器（文件浏览器名称排序）。 */

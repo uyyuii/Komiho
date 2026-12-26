@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.24" changeDate="December 26,2026">
+        <changelogtext>[b]Komiho 1.9.24[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 书架目录树支持长按文件夹/书籍：可选择「重命名」或「删除原文件夹 / 删除原文件」（本地、WebDAV、SMB 来源生效，115 来源暂不支持）；删除前会二次确认并列出将删除的条目，删除文件夹会连同其中全部内容一起删除，不可恢复</changelogtext>
+        <changelogtext>[b]新增[/b] 书架目录树多选模式支持文件夹与书籍一起多选，多选操作栏新增「删除原文件」（原「全选本层书籍」改为「全选本层」，同时选中本层的文件夹与书籍）</changelogtext>
+        <changelogtext>[b]修复[/b] 文件名称排序：在书架目录树选择「文件名称」排序时沿用了之前的降序方向，导致 0001[0].jpg 排在 0001.jpg 前面；现在切到「文件名称」默认升序（A→Z），并修正文件浏览器自然排序对标点符号的处理（0001.jpg 稳定排在 0001[0].jpg 前），旧版书架「文件名称」排序也改为自然排序</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.23" changeDate="December 26,2026">
         <changelogtext>[b]Komiho 1.9.23[/b]</changelogtext>
         <changelogtext>[b]修复[/b] WebDAV 里的 RAR/CBR 漫画压缩包不加载封面：RAR 无法随机读，封面此前走强制整本回退（且封面路径不提供回退目录）直接放弃；现改为流式下载并顺序解压，读到首张图片即停止，不再需要整本下载</changelogtext>

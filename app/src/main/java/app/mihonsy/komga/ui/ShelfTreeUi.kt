@@ -69,6 +69,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,7 +92,9 @@ import app.mihonsy.komga.data.ShelfSourceKind
 import app.mihonsy.komga.data.ShelfTreeBook
 import app.mihonsy.komga.data.ShelfTreeCache
 import app.mihonsy.komga.data.ShelfTreeFolder
+import app.mihonsy.komga.data.ShelfTreeMutations
 import app.mihonsy.komga.data.ShelfTreeRepository
+import app.mihonsy.komga.data.ShelfTreeTarget
 import app.mihonsy.komga.data.ShelfViewMode
 import app.mihonsy.komga.data.sortShelfBooks
 import app.mihonsy.komga.data.sortShelfFolders
@@ -115,6 +118,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Date
@@ -152,6 +156,22 @@ private fun treeBookPageLabel(book: ShelfTreeBook): String? = when {
     book.lastPageRead > 0 -> "已读第 ${book.lastPageRead + 1} 页"
     else -> null
 }
+
+// 1.9.24：目录树多选键带类型前缀，让文件夹与书籍能一起多选/批量删除。
+private fun treeFolderSelKey(folder: ShelfTreeFolder): String = "f:${folder.locator}"
+private fun treeBookSelKey(book: ShelfTreeBook): String = "b:${book.chapterUrl}"
+
+// 1.9.24：长按/多选后对「原文件 / 原文件夹」操作的目标。书籍用 openLocator（归档文件本身路径/URL），
+// 散图聚合条目的 openLocator 只是一张图片，不支持单独重命名/删除，因此保留 isImageBundle 标记。
+private fun treeFolderTarget(folder: ShelfTreeFolder): ShelfTreeTarget =
+    ShelfTreeTarget.Folder(folder.sourceKey, folder.locator, folder.name)
+
+private fun treeBookTarget(book: ShelfTreeBook): ShelfTreeTarget = ShelfTreeTarget.Book(
+    sourceKey = book.sourceKey,
+    locator = book.openLocator.ifBlank { book.chapterUrl },
+    name = book.name,
+    isImageBundle = book.isImageBundle,
+)
 
 private fun formatTreeSize(size: Long): String = when {
     size >= 1024L * 1024L * 1024L ->
@@ -211,6 +231,7 @@ internal fun ShelfTreeTab(
     onOpenTreeBook: (ShelfTreeBook) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var sources by remember { mutableStateOf(emptyList<ShelfSourceInfo>()) }
     var overlay by remember { mutableStateOf(ShelfOverlayIndex.EMPTY) }
     var bootstrapping by remember { mutableStateOf(true) }
@@ -230,6 +251,11 @@ internal fun ShelfTreeTab(
     var treeMenu by remember { mutableStateOf(false) }
     var gridSettings by remember { mutableStateOf(false) }
     var bookMenu by remember { mutableStateOf<ShelfTreeBook?>(null) }
+    // 1.9.24：文件夹长按菜单 / 重命名 / 删除原文件确认（mutating 期间禁用按钮防止重复提交）。
+    var folderMenu by remember { mutableStateOf<ShelfTreeFolder?>(null) }
+    var renameTarget by remember { mutableStateOf<ShelfTreeTarget?>(null) }
+    var deleteTargets by remember { mutableStateOf<List<ShelfTreeTarget>?>(null) }
+    var mutating by remember { mutableStateOf(false) }
     var infoBook by remember { mutableStateOf<ShelfTreeBook?>(null) }
     var rootCovers by remember { mutableStateOf<Map<String, List<Any>>>(emptyMap()) }
     // 1.9.18：WebDAV 封面异步生成完成后（coverTick++）重解析当前层/来源根封面，
@@ -753,20 +779,65 @@ internal fun ShelfTreeTab(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     TextButton(onClick = {
-                        selection = sortedBooks.map { it.chapterUrl }.toSet()
-                    }) { Text("全选本层书籍") }
+                        selection = (
+                            sortedFolders.map { treeFolderSelKey(it) } +
+                                sortedBooks.map { treeBookSelKey(it) }
+                            ).toSet()
+                    }) { Text("全选本层") }
                     TextButton(onClick = {
-                        selection.forEach { ShelfPreferences.setFinished(it, true) }
-                        selection = emptySet()
-                        localTick++
+                        val urls = selection.filter { it.startsWith("b:") }.map { it.removePrefix("b:") }
+                        if (urls.isEmpty()) {
+                            Toast.makeText(context, "没有选中的书籍", Toast.LENGTH_SHORT).show()
+                        } else {
+                            urls.forEach { ShelfPreferences.setFinished(it, true) }
+                            selection = emptySet()
+                            localTick++
+                        }
                     }) { Text("标记已读") }
                     TextButton(onClick = {
-                        val urls = selection.toList()
-                        ShelfPreferences.hide(urls)
-                        selection = emptySet()
-                        localTick++
-                        Toast.makeText(context, "已移出书架（原文件保留）", Toast.LENGTH_SHORT).show()
+                        val urls = selection.filter { it.startsWith("b:") }.map { it.removePrefix("b:") }
+                        if (urls.isEmpty()) {
+                            Toast.makeText(context, "没有选中的书籍", Toast.LENGTH_SHORT).show()
+                        } else {
+                            ShelfPreferences.hide(urls)
+                            selection = emptySet()
+                            localTick++
+                            Toast.makeText(context, "已移出书架（原文件保留）", Toast.LENGTH_SHORT).show()
+                        }
                     }) { Text("移出书架") }
+                    TextButton(onClick = {
+                        if (srcInfo?.kind == ShelfSourceKind.CLOUD115) {
+                            Toast.makeText(context, "115 来源暂不支持删除原文件", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val pickedFolders = sortedFolders.filter { treeFolderSelKey(it) in selection }
+                            val pickedBooks = sortedBooks.filter { treeBookSelKey(it) in selection }
+                            val targets = buildList<ShelfTreeTarget> {
+                                pickedFolders.forEach { add(treeFolderTarget(it)) }
+                                pickedBooks.filterNot { it.isImageBundle }.forEach { add(treeBookTarget(it)) }
+                            }
+                            val skippedBundles = pickedBooks.count { it.isImageBundle }
+                            if (targets.isEmpty()) {
+                                Toast.makeText(
+                                    context,
+                                    if (skippedBundles > 0) {
+                                        "散图由目录图片聚合而成，不能单独删除；请删除所在文件夹"
+                                    } else {
+                                        "没有可删除的项"
+                                    },
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            } else {
+                                if (skippedBundles > 0) {
+                                    Toast.makeText(
+                                        context,
+                                        "已跳过 $skippedBundles 个散图条目（请删除所在文件夹）",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                                deleteTargets = targets
+                            }
+                        }
+                    }) { Text("删除原文件", color = MaterialTheme.colorScheme.error) }
                 }
             }
         }
@@ -851,6 +922,9 @@ internal fun ShelfTreeTab(
                             },
                             onClick = {
                                 ShelfPreferences.treeSort.set(key)
+                                // 1.9.24：切换到「文件名称」时默认升序（A→Z，0001.jpg 在 0001[0].jpg 前），
+                                // 其它按时间/进度的键默认降序（新→旧）；之后仍可用下方升/降序菜单手动切换。
+                                ShelfPreferences.treeSortDesc.set(key != ShelfSort.NAME)
                                 sortMenu = false
                             },
                         )
@@ -1012,7 +1086,19 @@ internal fun ShelfTreeTab(
                                 TreeSectionHeader("文件夹（${sortedFolders.size}）")
                             }
                             items(sortedFolders, key = { "f:${it.locator}" }) { folder ->
-                                TreeFolderRow(folder = folder, onClick = { enterFolder(folder) })
+                                val key = treeFolderSelKey(folder)
+                                TreeFolderRow(
+                                    folder = folder,
+                                    selected = key in selection,
+                                    onClick = {
+                                        if (selection.isNotEmpty()) {
+                                            selection = if (key in selection) selection - key else selection + key
+                                        } else {
+                                            enterFolder(folder)
+                                        }
+                                    },
+                                    onLongClick = { folderMenu = folder },
+                                )
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             }
                         }
@@ -1021,16 +1107,13 @@ internal fun ShelfTreeTab(
                                 TreeSectionHeader("书籍（${sortedBooks.size}）")
                             }
                             items(sortedBooks, key = { "b:${it.chapterUrl}" }) { book ->
+                                val key = treeBookSelKey(book)
                                 TreeBookRow(
                                     book = book,
-                                    selected = book.chapterUrl in selection,
+                                    selected = key in selection,
                                     onClick = {
                                         if (selection.isNotEmpty()) {
-                                            selection = if (book.chapterUrl in selection) {
-                                                selection - book.chapterUrl
-                                            } else {
-                                                selection + book.chapterUrl
-                                            }
+                                            selection = if (key in selection) selection - key else selection + key
                                         } else {
                                             openBook(book)
                                         }
@@ -1065,24 +1148,30 @@ internal fun ShelfTreeTab(
                         contentPadding = PaddingValues(bottom = 16.dp),
                     ) {
                         items(sortedFolders, key = { "f:${it.locator}" }) { folder ->
+                            val key = treeFolderSelKey(folder)
                             TreeFolderCard(
                                 folder = folder,
                                 coverHeight = gridCoverHeight,
-                                onClick = { enterFolder(folder) },
+                                selected = key in selection,
+                                onClick = {
+                                    if (selection.isNotEmpty()) {
+                                        selection = if (key in selection) selection - key else selection + key
+                                    } else {
+                                        enterFolder(folder)
+                                    }
+                                },
+                                onLongClick = { folderMenu = folder },
                             )
                         }
                         items(sortedBooks, key = { "b:${it.chapterUrl}" }) { book ->
+                            val key = treeBookSelKey(book)
                             TreeBookCard(
                                 book = book,
                                 coverHeight = gridCoverHeight,
-                                selected = book.chapterUrl in selection,
+                                selected = key in selection,
                                 onClick = {
                                     if (selection.isNotEmpty()) {
-                                        selection = if (book.chapterUrl in selection) {
-                                            selection - book.chapterUrl
-                                        } else {
-                                            selection + book.chapterUrl
-                                        }
+                                        selection = if (key in selection) selection - key else selection + key
                                     } else {
                                         openBook(book)
                                     }
@@ -1096,7 +1185,63 @@ internal fun ShelfTreeTab(
         }
     }
 
+    // 1.9.24：文件夹长按菜单（重命名 / 删除原文件夹 / 进入多选）。
+    folderMenu?.let { folder ->
+        val is115 = srcInfo?.kind == ShelfSourceKind.CLOUD115
+        AlertDialog(
+            onDismissRequest = { folderMenu = null },
+            title = {
+                Text(
+                    folder.name.ifBlank { "文件夹操作" },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        "路径：${folder.locator}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                    TextButton(
+                        onClick = {
+                            selection = selection + treeFolderSelKey(folder)
+                            folderMenu = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("选择此文件夹（多选）") }
+                    if (!is115) {
+                        TextButton(
+                            onClick = {
+                                folderMenu = null
+                                renameTarget = treeFolderTarget(folder)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("重命名") }
+                        TextButton(
+                            onClick = {
+                                folderMenu = null
+                                deleteTargets = listOf(treeFolderTarget(folder))
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("删除原文件夹", color = MaterialTheme.colorScheme.error) }
+                    } else {
+                        Text(
+                            "115 来源暂不支持重命名 / 删除原文件，请到 115 客户端操作。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { folderMenu = null }) { Text("关闭") } },
+        )
+    }
+
     bookMenu?.let { book ->
+        val is115 = srcInfo?.kind == ShelfSourceKind.CLOUD115
         AlertDialog(
             onDismissRequest = { bookMenu = null },
             title = {
@@ -1129,11 +1274,41 @@ internal fun ShelfTreeTab(
                     ) { Text("详情 / 路径") }
                     TextButton(
                         onClick = {
-                            selection = selection + book.chapterUrl
+                            selection = selection + treeBookSelKey(book)
                             bookMenu = null
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("选择此书（多选）") }
+                    if (!is115 && !book.isImageBundle) {
+                        TextButton(
+                            onClick = {
+                                bookMenu = null
+                                renameTarget = treeBookTarget(book)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("重命名") }
+                        TextButton(
+                            onClick = {
+                                bookMenu = null
+                                deleteTargets = listOf(treeBookTarget(book))
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("删除原文件", color = MaterialTheme.colorScheme.error) }
+                    } else if (book.isImageBundle) {
+                        Text(
+                            "散图由所在目录的图片聚合而成，不能单独重命名或删除；请对所在文件夹操作。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 2.dp),
+                        )
+                    } else if (is115) {
+                        Text(
+                            "115 来源暂不支持重命名 / 删除原文件，请到 115 客户端操作。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 2.dp),
+                        )
+                    }
                     TextButton(
                         onClick = {
                             ShelfPreferences.setFinished(book.chapterUrl, !treeBookFinished(book))
@@ -1158,6 +1333,178 @@ internal fun ShelfTreeTab(
                 }
             },
             confirmButton = { TextButton(onClick = { bookMenu = null }) { Text("关闭") } },
+        )
+    }
+
+    // 1.9.24：重命名原文件 / 原文件夹。
+    renameTarget?.let { target ->
+        var newName by remember(target) { mutableStateOf(target.name) }
+        var renameError by remember(target) { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { if (!mutating) renameTarget = null },
+            title = { Text(if (target.isFolder) "重命名文件夹" else "重命名原文件") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it; renameError = null },
+                        label = { Text("新名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        buildString {
+                            if (!target.isFolder) {
+                                append("请保留扩展名（如 .zip / .cbz / .epub），否则可能无法识别。\n")
+                            }
+                            append("只重命名原").append(if (target.isFolder) "文件夹" else "文件")
+                            append("，不改文件内容；重命名后旧路径的阅读进度与历史不会跟随新名称。")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    renameError?.let {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !mutating,
+                    onClick = {
+                        val validation = ShelfTreeMutations.validateName(newName)
+                        val src = sources.firstOrNull { it.key == target.sourceKey }
+                        if (validation != null) {
+                            renameError = validation
+                        } else if (src == null) {
+                            renameError = "来源已不存在"
+                        } else {
+                            mutating = true
+                            renameError = null
+                            scope.launch {
+                                val result = runCatching { ShelfTreeMutations.rename(src, target, newName) }
+                                mutating = false
+                                result.onSuccess {
+                                    ShelfTreeCache.invalidate(context, ShelfTreeCache.key(src.key, crumb.locator))
+                                    renameTarget = null
+                                    localTick++
+                                    Toast.makeText(
+                                        context,
+                                        "已重命名为「${newName.trim()}」",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }.onFailure {
+                                    renameError = "重命名失败：${it.message ?: "未知错误"}"
+                                }
+                            }
+                        }
+                    },
+                ) { Text("重命名") }
+            },
+            dismissButton = {
+                TextButton(onClick = { if (!mutating) renameTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // 1.9.24：删除原文件 / 原文件夹确认（不可恢复，必须二次确认）。
+    deleteTargets?.let { targets ->
+        val folderCount = targets.count { it.isFolder }
+        val bookCount = targets.size - folderCount
+        AlertDialog(
+            onDismissRequest = { if (!mutating) deleteTargets = null },
+            title = {
+                Text(
+                    when {
+                        targets.size > 1 -> "删除所选原文件（${targets.size} 项）"
+                        folderCount > 0 -> "删除原文件夹"
+                        else -> "删除原文件"
+                    },
+                )
+            },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        buildString {
+                            append("将从")
+                            append(
+                                when (srcInfo?.kind) {
+                                    ShelfSourceKind.LOCAL -> "本机磁盘"
+                                    ShelfSourceKind.WEBDAV -> "WebDAV 服务器"
+                                    ShelfSourceKind.SMB -> "SMB 共享"
+                                    else -> "来源"
+                                },
+                            )
+                            append("永久删除以下 ").append(targets.size).append(" 项，无法恢复")
+                            if (folderCount > 0) {
+                                append("（文件夹会连同其中全部文件与子文件夹一起删除）")
+                            }
+                            append("：")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    targets.take(8).forEach { target ->
+                        Text(
+                            "· " + (if (target.isFolder) "[文件夹] " else "") + target.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (targets.size > 8) {
+                        Text(
+                            "… 等共 ${targets.size} 项",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (bookCount > 0) "只删除原文件，已有阅读历史仍会保留。" else "只删除原文件夹，已有阅读历史仍会保留。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !mutating,
+                    onClick = {
+                        val src = sources.firstOrNull { it.key == targets.first().sourceKey }
+                        if (src == null) {
+                            Toast.makeText(context, "来源已不存在", Toast.LENGTH_SHORT).show()
+                            deleteTargets = null
+                        } else {
+                            mutating = true
+                            scope.launch {
+                                val errors = ShelfTreeMutations.delete(src, targets)
+                                mutating = false
+                                ShelfTreeCache.invalidate(context, ShelfTreeCache.key(src.key, crumb.locator))
+                                selection = emptySet()
+                                deleteTargets = null
+                                localTick++
+                                val ok = targets.size - errors.size
+                                val msg = when {
+                                    errors.isEmpty() -> "已删除 $ok 项原文件"
+                                    ok == 0 -> "删除失败：${errors.first()}"
+                                    else -> "已删除 $ok 项，${errors.size} 项失败：${errors.first()}"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { if (!mutating) deleteTargets = null }) { Text("取消") }
+            },
         )
     }
 
@@ -1886,10 +2233,15 @@ private fun TreeFolderArt(
 private fun TreeFolderCard(
     folder: ShelfTreeFolder,
     coverHeight: Dp,
+    selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxWidth().combinedClickable(onClick = onClick).padding(6.dp),
+        Modifier.fillMaxWidth()
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(6.dp),
     ) {
         TreeFolderArt(
             models = folder.coverModels,
@@ -1916,10 +2268,14 @@ private fun TreeFolderCard(
 @Composable
 private fun TreeFolderRow(
     folder: ShelfTreeFolder,
+    selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().combinedClickable(onClick = onClick)
+        Modifier.fillMaxWidth()
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -1,5 +1,11 @@
 # Komiho Changelog
 
+## v1.9.24 (2026-12-26)
+
+- Added long-press actions on folders and books in the shelf tree: "Rename" and "Delete original folder / file" (works for Local, WebDAV and SMB sources; 115 is not supported yet). Deletion asks for confirmation, lists the affected items, and folders are removed recursively together with all their contents, irreversibly
+- Added multi-select in the shelf tree now covers folders as well as books, and the selection bar gained "Delete original files" (the old "Select all books in this folder" became "Select all in this level", selecting folders too)
+- Fixed sorting by file name: choosing "File name" in the shelf tree kept the previous descending direction, which put `0001[0].jpg` before `0001.jpg`; "File name" now defaults to ascending (A→Z) and natural ordering in the file browser handles punctuation without platform collator quirks, so `0001.jpg` consistently sorts before `0001[0].jpg`; the older shelf's "File name" sort now uses natural ordering as well
+
 ## v1.9.23 (2026-12-26)
 
 - Fixed WebDAV comic RAR/CBR archives not loading covers: RAR cannot be random-accessed, so cover generation previously hit the forced whole-file fallback (with no fallback directory on the cover path) and gave up. Covers are now extracted by streaming the download and decompressing sequentially until the first image, stopping right there with no full download needed

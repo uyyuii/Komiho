@@ -5,6 +5,12 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.24" changeDate="December 26,2026">
+        <changelogtext>[b]Komiho 1.9.24[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 書架目錄樹支援長按資料夾/書籍：可選擇「重新命名」或「刪除原資料夾 / 刪除原檔案」（本機、WebDAV、SMB 來源生效，115 來源暫不支援）；刪除前會二次確認並列出將刪除的條目，刪除資料夾會連同其中全部內容一起刪除，不可復原</changelogtext>
+        <changelogtext>[b]新增[/b] 書架目錄樹多選模式支援資料夾與書籍一起多選，多選操作列新增「刪除原檔案」（原「全選本層書籍」改為「全選本層」，同時選取本層的資料夾與書籍）</changelogtext>
+        <changelogtext>[b]修復[/b] 檔案名稱排序：在書架目錄樹選擇「檔案名稱」排序時沿用了之前的降序方向，導致 0001[0].jpg 排在 0001.jpg 前面；現在切到「檔案名稱」預設升序（A→Z），並修正檔案瀏覽器自然排序對標點符號的處理（0001.jpg 穩定排在 0001[0].jpg 前），舊版書架「檔案名稱」排序也改為自然排序</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.23" changeDate="December 26,2026">
         <changelogtext>[b]Komiho 1.9.23[/b]</changelogtext>
         <changelogtext>[b]修復[/b] WebDAV 裡的 RAR/CBR 漫畫壓縮包不載入封面：RAR 無法隨機讀，封面此前走強制整本回退（且封面路徑不提供回退目錄）直接放棄；現改為串流下載並順序解壓，讀到首張圖片即停止，不再需要整本下載</changelogtext>

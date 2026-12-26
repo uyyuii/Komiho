@@ -469,7 +469,9 @@ internal fun AllBooksTab(
             when (sort) {
                 ShelfSort.LAST_READ -> list.sortedByDescending { it.rep.readAt?.time ?: 0L }
                 ShelfSort.ADDED -> list.sortedByDescending { it.addedAt }
-                ShelfSort.NAME -> list.sortedBy { it.rep.chapterName }
+                ShelfSort.NAME -> list.sortedWith { a, b ->
+                    a.rep.chapterName.compareToCaseInsensitiveNaturalOrder(b.rep.chapterName)
+                }
                 ShelfSort.PROGRESS -> list.sortedByDescending { it.progress() }
             }
         }

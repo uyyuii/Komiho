@@ -174,13 +174,13 @@ private fun formatRelativeTime(ms: Long): String {
     }
 }
 
-private fun treeBookGridSubtitle(book: ShelfTreeBook): String =
-    treeBookPageLabel(book) ?: when {
-        !book.available -> "源文件失效"
-        book.isImageBundle -> "散图 · ${book.imageCount} 张"
-        book.size > 0 -> formatTreeSize(book.size)
-        else -> "未读"
-    }
+// 1.9.23: 网格副标题固定显示文件大小（页数改由封面角标展示），阅读后不再把大小挤掉。
+private fun treeBookGridSubtitle(book: ShelfTreeBook): String {
+    if (!book.available) return "源文件失效"
+    if (book.isImageBundle) return "散图 · ${book.imageCount} 张"
+    if (book.size > 0) return formatTreeSize(book.size)
+    return treeBookPageLabel(book) ?: "未读"
+}
 
 private fun treeBookRowSubtitle(book: ShelfTreeBook): String {
     val parts = mutableListOf<String>()
@@ -242,6 +242,7 @@ internal fun ShelfTreeTab(
     var deleteSource by remember { mutableStateOf<ShelfSourceInfo?>(null) }
     var editLocalSource by remember { mutableStateOf<ShelfSourceInfo?>(null) }
     var addLocalPathOpen by remember { mutableStateOf(false) }
+    var addSourceMenu by remember { mutableStateOf(false) }
 
     // 1.9.16：记住每个目录（含网格/列表两种视图）上次滑动位置，进入子目录返回后恢复。
     val savedScrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
@@ -511,6 +512,12 @@ internal fun ShelfTreeTab(
                             TextButton(onClick = { addLocalPathOpen = true }) { Text("添加本地路径") }
                             TextButton(onClick = { localTick++ }) { Text("重试") }
                         }
+                        if (ShelfPreferences.localRootRemoved.get()) {
+                            TextButton(onClick = {
+                                ShelfPreferences.localRootRemoved.set(false)
+                                localTick++
+                            }) { Text("恢复默认本地来源") }
+                        }
                     }
                 }
                 return@Column
@@ -545,8 +552,26 @@ internal fun ShelfTreeTab(
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = { addLocalPathOpen = true }) {
-                    Icon(Icons.Filled.Add, contentDescription = "添加本地路径")
+                Box {
+                    IconButton(onClick = { addSourceMenu = true }) {
+                        Icon(Icons.Filled.Add, contentDescription = "添加来源")
+                    }
+                    DropdownMenu(expanded = addSourceMenu, onDismissRequest = { addSourceMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("添加本地路径") },
+                            onClick = { addSourceMenu = false; addLocalPathOpen = true },
+                        )
+                        if (sources.none { it.kind == ShelfSourceKind.LOCAL && it.extraLocalPath.isBlank() }) {
+                            DropdownMenuItem(
+                                text = { Text("恢复默认本地来源") },
+                                onClick = {
+                                    addSourceMenu = false
+                                    ShelfPreferences.localRootRemoved.set(false)
+                                    localTick++
+                                },
+                            )
+                        }
+                    }
                 }
                 Text(
                     if (q.isBlank()) "${rootSources.size} 个来源" else "匹配 ${rootSources.size} 个来源",
@@ -627,6 +652,12 @@ internal fun ShelfTreeTab(
                 onEditLocal = { sourceMenuFor = null; editLocalSource = src },
                 onEditRemote = { sourceMenuFor = null; editRemoteSource = src },
                 onDelete = { sourceMenuFor = null; deleteSource = src },
+                onRemoveLocalRoot = {
+                    sourceMenuFor = null
+                    ShelfPreferences.localRootRemoved.set(true)
+                    localTick++
+                    Toast.makeText(context, "已移除默认本地来源（原文件与历史保留）", Toast.LENGTH_SHORT).show()
+                },
             )
         }
         if (addLocalPathOpen) {
@@ -1240,6 +1271,7 @@ private fun SourceMenuDialog(
     onEditLocal: () -> Unit,
     onEditRemote: () -> Unit,
     onDelete: () -> Unit,
+    onRemoveLocalRoot: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1264,6 +1296,9 @@ private fun SourceMenuDialog(
                         }
                         TextButton(onClick = onOpenFileTab, modifier = Modifier.fillMaxWidth()) {
                             Text("编辑本地根目录（打开文件目录）")
+                        }
+                        TextButton(onClick = onRemoveLocalRoot, modifier = Modifier.fillMaxWidth()) {
+                            Text("移除默认本地来源", color = MaterialTheme.colorScheme.error)
                         }
                     }
                     source.kind == ShelfSourceKind.LOCAL -> {
@@ -1715,6 +1750,9 @@ private fun DeleteSourceDialog(
                         ShelfSourceKind.LOCAL -> {
                             if (source.extraLocalPath.isNotBlank()) {
                                 ShelfPreferences.removeLocalExtraPath(source.extraLocalPath)
+                            } else {
+                                // 1.9.23: 内置本地根来源可移除（等价于隐藏来源卡片）。
+                                ShelfPreferences.localRootRemoved.set(true)
                             }
                         }
                         ShelfSourceKind.WEBDAV -> WebDavConnectionStore.remove(source.connId)
@@ -1952,7 +1990,23 @@ private fun TreeBookCard(
                     )
                 }
             }
-            if (progress > 0f) {
+            // 1.9.23: 页数显示在封面角标上；卡片副标题继续显示文件大小。
+            val pageLabel = treeBookPageLabel(book)
+            if (pageLabel != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp),
+                ) {
+                    Text(
+                        pageLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            } else if (progress > 0f) {
                 Surface(
                     color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.78f),
                     shape = RoundedCornerShape(10.dp),

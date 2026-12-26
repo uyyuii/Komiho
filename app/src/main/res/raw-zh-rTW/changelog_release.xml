@@ -5,6 +5,13 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="1.9.23" changeDate="December 26,2026">
+        <changelogtext>[b]Komiho 1.9.23[/b]</changelogtext>
+        <changelogtext>[b]修復[/b] WebDAV 裡的 RAR/CBR 漫畫壓縮包不載入封面：RAR 無法隨機讀，封面此前走強制整本回退（且封面路徑不提供回退目錄）直接放棄；現改為串流下載並順序解壓，讀到首張圖片即停止，不再需要整本下載</changelogtext>
+        <changelogtext>[b]修復[/b] 書架首頁「全部來源」裡新增的本機資料夾來源不顯示最近閱讀/已讀統計：本機歷史此前全部歸到內建「本機儲存」來源名下；現按路徑歸屬到對應來源，額外新增的本機資料夾與預設本機來源統計同步（最近閱讀、資料夾封面拼貼、已讀計數）</changelogtext>
+        <changelogtext>[b]新增[/b] 預設「本機儲存」來源卡片支援長按「移除預設本機來源」（只移除入口，不刪檔案與歷史），可從書架首頁「+」選單或空狀態「恢復預設本機來源」找回</changelogtext>
+        <changelogtext>[b]最佳化[/b] 書架資料夾網格檢視：閱讀後頁數改為顯示在封面角標上，卡片副標題繼續顯示檔案大小（不再被頁數擠掉）</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.22" changeDate="December 25,2026">
         <changelogtext>[b]Komiho 1.9.22[/b]</changelogtext>
         <changelogtext>[b]回退[/b] 按需求回退去網點功能：移除 1.9.18 起自研的 AI「去網點（保線稿）」及其 1.9.19~1.9.21 的改動，恢復為上游版本的「降低摩爾紋」（AI 面積回縮 + 濾波強度）；設定入口、預設行為與原生實作均與上游一致，先前開關開啟導致畫面發糊的問題隨之消失</changelogtext>

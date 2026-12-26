@@ -47,6 +47,9 @@ object ShelfPreferences {
     val treeSortDesc = prefs.getBoolean("shelf_tree_sort_desc", true)
     val treePrefetch = prefs.getBoolean("shelf_tree_prefetch", false)
 
+    /** 1.9.23：首页书架是否隐藏内置「本地根目录」来源卡片（只移除入口，不删文件与历史）。 */
+    val localRootRemoved = prefs.getBoolean("shelf_local_root_removed", false)
+
     /** 网格列数（横向）；默认 3，可设 1–8。 */
     val gridColumns = prefs.getInt("shelf_grid_columns", 3)
 

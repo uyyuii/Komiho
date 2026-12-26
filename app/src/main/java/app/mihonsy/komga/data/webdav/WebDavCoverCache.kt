@@ -21,6 +21,7 @@ import kotlinx.coroutines.runBlocking
 import logcat.LogPriority
 import logcat.logcat
 import mihon.core.common.archive.ArchiveHandle
+import mihon.core.common.archive.ArchiveInputStream
 import mihon.core.common.archive.ArchiveReader
 import mihon.core.common.archive.WebDavRandomAccessSource
 import mihon.core.common.archive.RemoteZipReader
@@ -74,6 +75,9 @@ object WebDavCoverCache {
 
     /** 失败退避：同章节失败后多久内不再尝试（避免受限模式下反复打请求）。 */
     private const val FAIL_RETRY_MS = 10 * 60 * 1000L
+
+    /** 1.9.23: 流式解压单张封面图的内存上限（超出视为异常归档，放弃封面）。 */
+    private const val MAX_RAR_COVER_ENTRY_BYTES = 64 * 1024 * 1024L
 
     /** 当前封面并发档位（1-8，默认 3）。 */
     fun coverConcurrency(): Int =
@@ -238,6 +242,14 @@ object WebDavCoverCache {
         // SY: PDF 章节封面 = 整本落本地临时文件，系统 PdfRenderer 渲第 0 页（与 LocalCoverFetcher 同口径）。
         val fullUrl = WebDavConnectionStore.extractFullUrl(chapterUrl)
         val insecureTls = WebDavConnectionStore.insecureTlsFor(chapterUrl)
+        // Komiho 1.9.23: RAR/CBR cannot be random-accessed (WebDavRandomAccessSource forces a
+        // whole-file fallback, and the cover path has no fallback dir → cover always failed).
+        // Stream the HTTP body and decompress sequentially until the first image, then stop.
+        val ext = fullUrl.substringBefore('?').substringAfterLast('/').substringAfterLast('.', "").lowercase()
+        if (ext == "rar" || ext == "cbr") {
+            generateFromRarStream(fullUrl, credentials, target, insecureTls)
+            return
+        }
         if (fullUrl.endsWith(".pdf", ignoreCase = true)) {
             generateFromPdf(context, fullUrl, credentials, target, insecureTls)
             return
@@ -304,6 +316,52 @@ object WebDavCoverCache {
             }.getOrNull() ?: return
             val bmp = decodeSampled({ ByteArrayInputStream(raw) }, maxPx) ?: return
             writeCover(bmp, target)
+        }
+    }
+
+    /**
+     * Komiho 1.9.23: WebDAV 的 RAR/CBR 封面 —— 流式 GET + libarchive 流式解压，
+     * 顺序读到首张图片即停止并关闭连接，不需要整本下载，也不走强制回退缓存。
+     */
+    private fun generateFromRarStream(
+        fullUrl: String,
+        credentials: Pair<String, String>?,
+        target: File,
+        insecureTls: Boolean,
+    ) {
+        val client = if (insecureTls) {
+            WebDavRandomAccessSource.insecureHttpClient()
+        } else {
+            WebDavRandomAccessSource.sharedHttpClient()
+        }
+        val builder = okhttp3.Request.Builder().url(WebDavRandomAccessSource.normalizeUrl(fullUrl))
+        credentials?.let { (user, pass) ->
+            if (user.isNotBlank() || pass.isNotBlank()) {
+                builder.header("Authorization", okhttp3.Credentials.basic(user, pass))
+            }
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("RAR 封面下载失败 HTTP ${resp.code}: $fullUrl")
+            val body = resp.body ?: return
+            body.byteStream().use { input ->
+                ArchiveInputStream(input, encrypted = false).use { archive ->
+                    while (true) {
+                        val entry = archive.getNextEntry() ?: return
+                        if (!entry.isFile || !ImageUtil.isImage(entry.name)) continue
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = archive.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            if (out.size() > MAX_RAR_COVER_ENTRY_BYTES) return
+                        }
+                        val bmp = decodeSampled({ ByteArrayInputStream(out.toByteArray()) }, maxPx) ?: return
+                        writeCover(bmp, target)
+                        return
+                    }
+                }
+            }
         }
     }
 

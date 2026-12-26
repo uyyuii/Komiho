@@ -18,6 +18,7 @@ class ArchiveInputStream private constructor(
     private val mmapSize: Long,
     private val source: RandomAccessSource?,
     encrypted: Boolean,
+    private val stream: InputStream? = null,
 ) : InputStream() {
     // SY <--
 
@@ -43,11 +44,16 @@ class ArchiveInputStream private constructor(
             // SY -->
             if (mode == 0) {
                 Archive.readOpenMemoryUnsafe(archive, buffer, mmapSize)
-            } else {
+            } else if (mode == 1) {
                 val state = CallbackState(source!!)
                 // readSetSeekCallback 必须在 readOpen2 之前调用（archive 仍处 state 'new'）
                 Archive.readSetSeekCallback(archive, SeekCallback(state))
                 Archive.readOpen2(archive, state, OPEN_CALLBACK, ReadCallback(state), SKIP_CALLBACK, CLOSE_CALLBACK)
+            } else {
+                // 1.9.23: pure streaming mode (no Seek/Skip callbacks). Used for WebDAV RAR/CBR
+                // cover extraction: sequentially decompress until the first image and stop.
+                val state = CallbackState(source = null, input = stream!!)
+                Archive.readOpen(archive, state, OPEN_CALLBACK, ReadCallback(state), CLOSE_CALLBACK)
             }
             // SY <--
         } catch (e: ArchiveException) {
@@ -62,6 +68,9 @@ class ArchiveInputStream private constructor(
     // 回调式（RandomAccessSource）构造器：Local / WebDAV / SMB 共用，真正随机访问，不整本 mmap
     // SY -->
     constructor(source: RandomAccessSource, encrypted: Boolean) : this(1, 0, 0, source, encrypted)
+
+    // 1.9.23: 流式构造器（仅顺序读，不可 seek），用于 WebDAV RAR/CBR 封面取首图。
+    constructor(stream: InputStream, encrypted: Boolean) : this(2, 0, 0, null, encrypted, stream)
     // SY <--
 
     private fun read(buffer: ByteBuffer) {
@@ -112,7 +121,10 @@ class ArchiveInputStream private constructor(
      * 回调式读取的共享状态：libarchive 的 Read/Seek/Skip 回调都操作同一个 [position]。
      * [buffer]/[scratch] 复用，避免每页大量分配。
      */
-    private class CallbackState(val source: RandomAccessSource) {
+    private class CallbackState(
+        val source: RandomAccessSource?,
+        val input: InputStream? = null,
+    ) {
         val buffer = ByteBuffer.allocate(READ_CHUNK)
         val scratch = ByteArray(READ_CHUNK)
         var position = 0L
@@ -122,13 +134,20 @@ class ArchiveInputStream private constructor(
         override fun onRead(archive: Long, data: CallbackState?): ByteBuffer {
             val st = data ?: error("null client data")
             st.buffer.clear()
-            val bytes = st.source.read(st.position, READ_CHUNK)
-            if (bytes.isNotEmpty()) {
-                System.arraycopy(bytes, 0, st.scratch, 0, bytes.size)
-                st.buffer.put(st.scratch, 0, bytes.size)
+            val src = st.source
+            if (src != null) {
+                val bytes = src.read(st.position, READ_CHUNK)
+                if (bytes.isNotEmpty()) {
+                    System.arraycopy(bytes, 0, st.scratch, 0, bytes.size)
+                    st.buffer.put(st.scratch, 0, bytes.size)
+                }
+                st.position += bytes.size
+            } else {
+                val inp = st.input ?: error("null stream")
+                val n = inp.read(st.scratch)
+                if (n > 0) st.buffer.put(st.scratch, 0, n)
             }
             st.buffer.flip()
-            st.position += bytes.size
             return st.buffer
         }
     }
@@ -139,7 +158,7 @@ class ArchiveInputStream private constructor(
             st.position = when (whence) {
                 SEEK_SET -> offset
                 SEEK_CUR -> st.position + offset
-                SEEK_END -> st.source.size + offset
+                SEEK_END -> (st.source?.size ?: st.position) + offset
                 // libarchive 只会传 0/1/2，非法值防御性报错
                 else -> error("Invalid whence: $whence")
             }
@@ -163,7 +182,7 @@ class ArchiveInputStream private constructor(
         val SKIP_CALLBACK = object : Archive.SkipCallback<CallbackState> {
             override fun onSkip(archive: Long, data: CallbackState?, request: Long): Long {
                 val st = data ?: error("null client data")
-                val remaining = (st.source.size - st.position).coerceAtLeast(0L)
+                val remaining = ((st.source?.size ?: st.position) - st.position).coerceAtLeast(0L)
                 val skip = min(request, remaining)
                 st.position += skip
                 return skip

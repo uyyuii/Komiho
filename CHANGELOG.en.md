@@ -1,5 +1,12 @@
 # Komiho Changelog
 
+## v1.9.23 (2026-12-26)
+
+- Fixed WebDAV comic RAR/CBR archives not loading covers: RAR cannot be random-accessed, so cover generation previously hit the forced whole-file fallback (with no fallback directory on the cover path) and gave up. Covers are now extracted by streaming the download and decompressing sequentially until the first image, stopping right there with no full download needed
+- Fixed newly added local folder sources on the shelf "All sources" page not showing recent reading / read stats: local history was always attributed to the built-in "Local storage" source. History is now attributed by path, so extra local folder sources stay in sync with the default local source (recent reading, folder cover mosaics, read counts)
+- Added the default "Local storage" source card can now be removed via long-press → "Remove default local source" (removes the entry only, files and history are kept); restore it from the "+" menu or the empty-state "Restore default local source" button
+- Improved shelf folder grid view: page count now shows as a badge on the cover after reading, while the card subtitle keeps showing the file size instead of being replaced by the page count
+
 ## v1.9.22 (2026-12-25)
 
 - Reverted the descreen feature per request: removed the custom AI "Descreen (keep line art)" added in 1.9.18 along with its 1.9.19–1.9.21 follow-ups, and restored upstream's "Reduce moiré" (AI area downscale + filter strength). The settings entry, defaults and native implementation now match upstream, and the blurring issue from the previously enabled toggle is gone

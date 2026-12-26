@@ -186,7 +186,7 @@ class ShelfOverlayIndex internal constructor(private val allEntries: List<ShelfO
     fun overlayFor(url: String): ShelfBookOverlay? = byUrl[url]?.overlay
 
     fun sourceStats(source: ShelfSourceInfo): ShelfSourceReadStats {
-        val list = allEntries.filter { it.sourceKey == source.key }
+        val list = allEntries.filter { belongsToSource(it, source) }
         if (list.isEmpty()) return ShelfSourceReadStats(0, 0L, 0L, null)
         val latest = list.filter { it.overlay.readAt > 0L }.maxByOrNull { it.overlay.readAt }?.overlay
         return ShelfSourceReadStats(
@@ -237,13 +237,37 @@ class ShelfOverlayIndex internal constructor(private val allEntries: List<ShelfO
         }
     }
 
+    /**
+     * 1.9.23: 历史条目归属判断。本地来源的历史 URL 都是绝对路径（sourceKey 恒为 "local"），
+     * 因此本地来源按「根目录前缀包含」归属——额外添加的本地路径来源也能拿到自己的
+     * 最近阅读/已读进度，而不是全部算在内置本地根目录名下。
+     */
+    private fun belongsToSource(e: ShelfOverlayEntry, source: ShelfSourceInfo): Boolean = when (source.kind) {
+        ShelfSourceKind.LOCAL -> {
+            if (e.sourceKey != "local") {
+                false
+            } else {
+                val root = source.rootLocator.trimEnd('/')
+                if (root.isEmpty()) {
+                    true
+                } else {
+                    val url = e.overlay.chapterUrl
+                    url == root || url.startsWith("$root/")
+                }
+            }
+        }
+        else -> e.sourceKey == source.key
+    }
+
     private fun matchesFolder(e: ShelfOverlayEntry, source: ShelfSourceInfo, locator: String): Boolean {
+        if (source.kind == ShelfSourceKind.LOCAL) {
+            if (e.sourceKey != "local") return false
+            val p = locator.trimEnd('/')
+            return p.isEmpty() || e.overlay.chapterUrl == p || e.overlay.chapterUrl.startsWith("$p/")
+        }
         if (e.sourceKey != source.key) return false
         return when (source.kind) {
-            ShelfSourceKind.LOCAL -> {
-                val p = locator.trimEnd('/')
-                p.isEmpty() || e.overlay.chapterUrl == p || e.overlay.chapterUrl.startsWith("$p/")
-            }
+            ShelfSourceKind.LOCAL -> false
             ShelfSourceKind.WEBDAV -> {
                 val full = e.webDavFullUrl?.trimEnd('/') ?: return false
                 val p = locator.trimEnd('/')
@@ -348,19 +372,22 @@ object ShelfTreeRepository {
 
     suspend fun loadSources(): List<ShelfSourceInfo> = withContext(Dispatchers.IO) {
         val out = mutableListOf<ShelfSourceInfo>()
-        val fs = Injekt.get<LocalSourceFileSystem>()
-        val base = runCatching { fs.getBaseDirectory() }.getOrNull()
-        val baseReal = base?.let { runCatching { fs.realPathOf(it) }.getOrNull() }?.takeIf { it.isNotBlank() }
-            ?: base?.uri?.path?.takeIf { it.isNotBlank() }
-        val localTitle = base?.name?.takeIf { it.isNotBlank() && it != "0" } ?: "本地存储"
-        out += ShelfSourceInfo(
-            key = "local",
-            kind = ShelfSourceKind.LOCAL,
-            title = localTitle,
-            subtitle = baseReal ?: if (base == null) "未选择本地目录" else "",
-            rootLocator = baseReal.orEmpty(),
-            connId = "local",
-        )
+        // 1.9.23: 内置「本地根目录」来源可在书架首页移除（只影响来源卡片，不删文件/历史）。
+        if (!ShelfPreferences.localRootRemoved.get()) {
+            val fs = Injekt.get<LocalSourceFileSystem>()
+            val base = runCatching { fs.getBaseDirectory() }.getOrNull()
+            val baseReal = base?.let { runCatching { fs.realPathOf(it) }.getOrNull() }?.takeIf { it.isNotBlank() }
+                ?: base?.uri?.path?.takeIf { it.isNotBlank() }
+            val localTitle = base?.name?.takeIf { it.isNotBlank() && it != "0" } ?: "本地存储"
+            out += ShelfSourceInfo(
+                key = "local",
+                kind = ShelfSourceKind.LOCAL,
+                title = localTitle,
+                subtitle = baseReal ?: if (base == null) "未选择本地目录" else "",
+                rootLocator = baseReal.orEmpty().trimEnd('/'),
+                connId = "local",
+            )
+        }
         // 1.9.16：用户添加到「全部来源」的本地任意路径。
         ShelfPreferences.localExtraPaths().forEach { (path, customTitle) ->
             val title = customTitle.ifBlank {
@@ -371,7 +398,7 @@ object ShelfTreeRepository {
                 kind = ShelfSourceKind.LOCAL,
                 title = title,
                 subtitle = path,
-                rootLocator = path,
+                rootLocator = path.trimEnd('/'),
                 connId = "local",
                 extraLocalPath = path,
             )

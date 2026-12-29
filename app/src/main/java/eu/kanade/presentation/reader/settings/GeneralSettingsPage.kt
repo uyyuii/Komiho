@@ -72,28 +72,6 @@ internal fun ColumnScope.GeneralPage(screenModel: ReaderSettingsScreenModel) {
         }
     }
 
-    // Komiho (issue #20): 总开关「显示状态栏」；开启后选显示项（页码/电量/时间）与位置。
-    CheckboxItem(
-        label = stringResource(MR.strings.pref_status_bar),
-        pref = screenModel.preferences.showReaderStatusBar,
-    )
-
-    val showStatusBar by screenModel.preferences.showReaderStatusBar.collectAsState()
-    if (showStatusBar) {
-        ReaderStatusItemsChipRow(preferences = screenModel.preferences)
-
-        val pageNumberPosition by screenModel.preferences.pageNumberPosition.collectAsState()
-        SettingsChipRow(MR.strings.pref_status_position) {
-            ReaderPreferences.PageNumberPosition.entries.forEach { position ->
-                FilterChip(
-                    selected = pageNumberPosition == position,
-                    onClick = { screenModel.preferences.pageNumberPosition.set(position) },
-                    label = { Text(stringResource(position.titleRes)) },
-                )
-            }
-        }
-    }
-
     val verticalNavigatorModes by screenModel.preferences.verticalNavigator.collectAsState()
 
     SettingsChipRow(MR.strings.pref_vertical_navigator) {

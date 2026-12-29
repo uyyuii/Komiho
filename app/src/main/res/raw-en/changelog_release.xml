@@ -6,7 +6,19 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
-    <changelogversion versionName="1.9.24" changeDate="December 26, 2026">
+        <changelogversion versionName="2.0.0" changeDate="December 29,2026">
+        <changelogtext>[b]Komiho 2.0.0[/b] (synced upstream 2.0.0 features; all 1.9.x fork customizations are preserved)</changelogtext>
+        <changelogtext>[b]Reworked MediaTek NPU image enhancement — thanks to GitHub@AngusHong for testing feedback; update to the [MTK model package](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-mediatek.apk)[/b]</changelogtext>
+        <changelogtext>[b]New[/b] Paged panel-by-panel reading: automatic panel detection for Buka comic-style panel-by-panel reading</changelogtext>
+        <changelogtext>[b]New[/b] Webtoon panel-by-panel reading: automatically turns webtoons into paged panels</changelogtext>
+        <changelogtext>[b]New[/b] Folders inside an archive can now be navigated</changelogtext>
+        <changelogtext>[b]Improved[/b] Reader status line now shows image enhancement status and panel progress</changelogtext>
+        <changelogtext>[b]Improved[/b] 115 source now supports loose images, EPUB/PDF/MOBI, auto-continuing to the next volume and list covers</changelogtext>
+        <changelogtext>[b]Improved[/b] NPU enhancement now supports Snapdragon 8EE6/8E6 ([V85 model package](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-v85.apk))</changelogtext>
+        <changelogtext>[b]Windows real-time upscaling comic reader [NeeView+](https://github.com/ruzhe85/NeeView-Plus/releases) has been released[/b]</changelogtext>
+        <changelogtext>[b]MTK device support[/b] Dimensity 7/8/9 series and the new NPU 9500 are tested and available; 9600/9600 Pro is not supported yet. MTK models compile on first use and fall back to GPU mode on failure</changelogtext>
+    </changelogversion>
+<changelogversion versionName="1.9.24" changeDate="December 26, 2026">
         <changelogtext>[b]Komiho 1.9.24[/b]</changelogtext>
         <changelogtext>[b]Added[/b] long-press actions on folders and books in the shelf tree: "Rename" and "Delete original folder / file" (works for Local, WebDAV and SMB sources; 115 is not supported yet). Deletion asks for confirmation, lists the affected items, and folders are removed recursively together with all their contents, irreversibly</changelogtext>
         <changelogtext>[b]Added[/b] multi-select in the shelf tree now covers folders as well as books, and the selection bar gained "Delete original files" (the old "Select all books in this folder" became "Select all in this level", selecting folders too)</changelogtext>

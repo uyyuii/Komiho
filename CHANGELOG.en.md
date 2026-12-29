@@ -1,5 +1,35 @@
 # Komiho Changelog
 
+## v2.0.0 (2026-12-29)
+
+Synced upstream 2.0.0 features (all 1.9.x fork customizations are preserved):
+
+- **Reworked MediaTek NPU image enhancement — thanks to GitHub@AngusHong for testing feedback; update to the [MTK model package](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-mediatek.apk)**
+- **New paged panel-by-panel reading: automatic panel detection for the classic Buka comic-style panel-by-panel experience**
+- **New webtoon panel-by-panel reading: automatically turns webtoons into paged panels, greatly improving the reading experience**
+- New: folders inside an archive can now be navigated
+- Improved reader status line now shows image enhancement status and panel progress
+- Improved 115 source now supports loose images, EPUB/PDF/MOBI, auto-continuing to the next volume and list covers, consistent with other sources
+- Improved NPU enhancement now supports Snapdragon 8EE6/8E6 ([V85 model package](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-v85.apk))
+- **Windows real-time upscaling comic reader [NeeView+](https://github.com/ruzhe85/NeeView-Plus/releases) has been released**
+
+### MTK device support
+
+| Chip | Tested devices | Status |
+| --- | --- | --- |
+| Dimensity 7 series (7300 / 7500 etc.) | OnePlus Turbo7, HONOR X90 Pro Max | Available |
+| Dimensity 8 series (8300 etc.) | HONOR Power2, OPPO Reno16 | Available |
+| Dimensity 9 series (9000 / 9200 / 9300 / 9400) | Samsung Galaxy Tab S10 Ultra (9300+) | Available |
+| Dimensity 9 new NPU (9500) | OPPO Find X9s Pro | Available |
+| Dimensity 9 new NPU (9600 / 9600 Pro) | OPPO Find X10 Pro Max (9600 Pro) | Not supported yet |
+
+> Notes:
+> 1. Dimensity 9500 uses a new NPU architecture; availability depends on vendor firmware
+> 2. Dimensity 9600 / 9600 Pro official tooling is incomplete and is blocked by default
+> 3. MTK models compile on first use; some models may not work on some devices
+> 4. The phone system must ship the matching NPU driver
+> 5. On some devices it may fail due to system firmware and fall back to GPU mode automatically
+
 ## v1.9.24 (2026-12-26)
 
 - Added long-press actions on folders and books in the shelf tree: "Rename" and "Delete original folder / file" (works for Local, WebDAV and SMB sources; 115 is not supported yet). Deletion asks for confirmation, lists the affected items, and folders are removed recursively together with all their contents, irreversibly

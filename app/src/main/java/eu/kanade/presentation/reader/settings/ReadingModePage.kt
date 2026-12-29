@@ -114,6 +114,14 @@ private fun ColumnScope.PagerViewerSettings(screenModel: ReaderSettingsScreenMod
         }
     }
 
+    // Komiho: 跨页扫描的自动放大只对「适应屏幕」生效，所以紧跟在缩放方式下面，
+    // 其它模式下置灰（与全局 设置 → 阅读器 → 显示 的开关口径一致）。
+    CheckboxItem(
+        label = stringResource(MR.strings.pref_landscape_zoom),
+        pref = screenModel.preferences.landscapeZoom,
+        enabled = imageScaleType == 1,
+    )
+
     val zoomStart by screenModel.preferences.zoomStart.collectAsState()
     SettingsChipRow(MR.strings.pref_zoom_start) {
         ReaderPreferences.ZoomStart.mapIndexed { index, it ->
@@ -171,14 +179,31 @@ private fun ColumnScope.PagerViewerSettings(screenModel: ReaderSettingsScreenMod
     }
 
     CheckboxItem(
-        label = stringResource(MR.strings.pref_landscape_zoom),
-        pref = screenModel.preferences.landscapeZoom,
-    )
-
-    CheckboxItem(
         label = stringResource(MR.strings.pref_navigate_pan),
         pref = screenModel.preferences.navigateToPan,
     )
+
+    val panelReading by screenModel.preferences.panelReading.collectAsState()
+    CheckboxItem(
+        label = stringResource(MR.strings.pref_panel_reading),
+        pref = screenModel.preferences.panelReading,
+    )
+    if (panelReading) {
+        CheckboxItem(
+            label = stringResource(MR.strings.pref_panel_preview),
+            pref = screenModel.preferences.panelPreview,
+        )
+        val panelOrderingMode by screenModel.preferences.panelOrderingMode.collectAsState()
+        SettingsChipRow(MR.strings.pref_panel_ordering) {
+            ReaderPreferences.PanelOrderingModes.mapIndexed { index, title ->
+                FilterChip(
+                    selected = panelOrderingMode == index,
+                    onClick = { screenModel.preferences.panelOrderingMode.set(index) },
+                    label = { Text(stringResource(title)) },
+                )
+            }
+        }
+    }
 
     val dualPageSplitPaged by screenModel.preferences.dualPageSplitPaged.collectAsState()
     CheckboxItem(
@@ -271,6 +296,22 @@ private fun ColumnScope.WebtoonViewerSettings(screenModel: ReaderSettingsScreenM
     val numberFormat = remember { NumberFormat.getPercentInstance() }
 
     HeadingItem(MR.strings.webtoon_viewer)
+
+    CheckboxItem(
+        label = stringResource(MR.strings.pref_webtoon_panel_reading),
+        pref = screenModel.preferences.webtoonPanelReading,
+    )
+
+    val webtoonPanelAnimation by screenModel.preferences.webtoonPanelAnimation.collectAsState()
+    SettingsChipRow(MR.strings.pref_webtoon_panel_animation) {
+        ReaderPreferences.WebtoonPanelAnimationStyles.forEachIndexed { style, labelRes ->
+            FilterChip(
+                selected = webtoonPanelAnimation == style,
+                onClick = { screenModel.preferences.webtoonPanelAnimation.set(style) },
+                label = { Text(stringResource(labelRes)) },
+            )
+        }
+    }
 
     val navigationModeWebtoon by screenModel.preferences.navigationModeWebtoon.collectAsState()
     val webtoonNavInverted by screenModel.preferences.webtoonNavInverted.collectAsState()

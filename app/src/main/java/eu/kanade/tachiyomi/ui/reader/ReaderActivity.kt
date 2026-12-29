@@ -12,6 +12,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -25,6 +27,7 @@ import android.view.View.LAYER_TYPE_HARDWARE
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
+import androidx.annotation.RequiresApi
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
@@ -95,6 +98,7 @@ import app.mihonsy.komga.ui.KomgaMainActivity
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.AddToLibraryFirst
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Error
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Success
+import eu.kanade.tachiyomi.ui.reader.loader.ArchiveFolder
 import eu.kanade.tachiyomi.ui.reader.loader.HttpPageLoader
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
@@ -113,6 +117,7 @@ import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerViewer
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.R2LPagerViewer
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonViewer
 import eu.kanade.tachiyomi.ui.webview.WebViewActivity
+import coil3.imageLoader
 import eu.kanade.tachiyomi.diagnostic.DiagLog
 import eu.kanade.tachiyomi.util.system.EinkMotion
 import eu.kanade.tachiyomi.util.system.isNightMode
@@ -258,6 +263,7 @@ class ReaderActivity : BaseActivity() {
         // Komiho (2026-10-26): 系统栏完全透明。`enableEdgeToEdge()` 的默认样式会在导航栏底
         // 铺一层 scrim（浅色模式下是灰白），E-Ink 纯色档里那块灰底就是它 —— 内容区是纯色，
         // 栏位却更灰，边界很明显。这里两边都给透明，由内容自己透上来。
+        val einkMode = Injekt.get<UiPreferences>().isEinkModeActive
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(
                 android.graphics.Color.TRANSPARENT,
@@ -268,6 +274,12 @@ class ReaderActivity : BaseActivity() {
                 android.graphics.Color.TRANSPARENT,
             ),
         )
+        if (einkMode) {
+            // E-Ink 强制浅色：系统栏透明 + 白色阅读底，图标必须是深色，否则白底上看不见。
+            // enableEdgeToEdge 的深浅判定发生在 localNightMode 生效之前，这里显式覆盖。
+            windowInsetsController.isAppearanceLightStatusBars = true
+            windowInsetsController.isAppearanceLightNavigationBars = true
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
@@ -313,8 +325,9 @@ class ReaderActivity : BaseActivity() {
         config = ReaderConfig()
         setMenuVisibility(viewModel.state.value.menuVisible)
         enableExhAutoScroll()
-        // Komiho 1.8.5: 已移除进阅读器 2 秒后清理 Coil 内存缓存的逻辑。
-        // 它与 ZIP 首屏大图解码/GC 抢占同一时间窗，会让首屏黑屏明显变长；缩略图链路本身不依赖它。
+        // SY --> Komiho (issue #17): 内存吃紧时让出书库封面占用的内存（见函数注释）。
+        trimCoverCacheIfTight()
+        // SY <--
 
         // Finish when incognito mode is disabled
         preferences.incognitoMode.changes()
@@ -427,20 +440,44 @@ class ReaderActivity : BaseActivity() {
         }
     }
 
+    // SY --> Komiho (issue #17): 阅读器是内存大头，进阅读器时按需让出书库封面占用的缓存。
+    //
+    // 书库 / 来源列表解码好的封面位图躺在 Coil 的 App 级内存缓存里（位图本身在 native 堆），
+    // 进阅读器后既不显示、也不会自己释放，白白占着进程内存预算。这里不「每次必清」——
+    // 那样每次退出阅读器回书库都要重新解码一屏封面；改成「首屏页图解码完成后看一眼余量，
+    // 真的紧张才清一次」，内存宽裕时完全不动。
+    //
+    // 清的是解码后的位图层，磁盘缓存（komga_covers 等）不受影响：重新解码只需本地字节，
+    // 不走网络、不重新取图。
+    private fun trimCoverCacheIfTight() {
+        // 走 IO 线程：`MemoryCache.clear()` 要逐个释放位图，条目多时在主线程上会有可见卡顿。
+        lifecycleScope.launchIO {
+            delay(READER_TRIM_DELAY_MS)
+            val runtime = Runtime.getRuntime()
+            val max = runtime.maxMemory()
+            val free = max - (runtime.totalMemory() - runtime.freeMemory())
+            // 余量还有 1/4 以上就不动：清缓存本身会让书库下次重新解码，不能白付这个代价。
+            if (free >= max / 4) return@launchIO
+            val cache = applicationContext.imageLoader.memoryCache ?: return@launchIO
+            cache.clear()
+            DiagLog.i(
+                "ReaderMem",
+                "堆余量 ${free / 1024 / 1024}MB/${max / 1024 / 1024}MB，已清理 Coil 内存缓存",
+            )
+        }
+    }
+    // SY <--
+
     private fun ReaderActivityBinding.setComposeOverlay(): Unit = composeOverlay.setComposeContent {
         val state by viewModel.state.collectAsState()
-        val showPageNumber by readerPreferences.showPageNumber.collectAsState()
-        // Komiho: 页码位置（左下 / 居中 / 右下），仅「显示页码」开启时才会用到。
-        val pageNumberPosition by readerPreferences.pageNumberPosition.collectAsState()
-        // Komiho 1.8.8: 阅读器状态栏（1.9.0 起含页码 / 时间 / 电量，顺序可调）。
         val showStatusBar by readerPreferences.showReaderStatusBar.collectAsState()
+        val showDetailedEnhance by readerPreferences.showEnhancementStatus.collectAsState()
+        val showPageNumber by readerPreferences.showPageNumber.collectAsState()
+        val pageNumberPosition by readerPreferences.pageNumberPosition.collectAsState()
         val statusBarAtTop by readerPreferences.readerStatusBarAtTop.collectAsState()
-        val statusBarItemsRaw by readerPreferences.statusItems.collectAsState()
-        val statusBarItems = remember(statusBarItemsRaw) {
-            ReaderPreferences.parseStatusItems(statusBarItemsRaw)
-        }
-        // 页码并入状态栏时，ReaderPageIndicator 让位，避免显示两遍。
-        val pageInStatusBar = showPageNumber && ReaderPreferences.StatusItem.PAGE_NUMBER in statusBarItems
+        // Komiho (issue #20): 显示项及其顺序由设置页的 chip 选择顺序决定。
+        val statusItemsRaw by readerPreferences.statusItems.collectAsState()
+        val statusItems = remember(statusItemsRaw) { ReaderPreferences.parseStatusItems(statusItemsRaw) }
         val statusBarTimeAlignment by readerPreferences.statusBarTimeAlignment.collectAsState()
         val statusBarBatteryAlignment by readerPreferences.statusBarBatteryAlignment.collectAsState()
         val statusBarFontSize by readerPreferences.statusBarFontSize.collectAsState()
@@ -451,6 +488,18 @@ class ReaderActivity : BaseActivity() {
             ReaderPreferences.PageNumberPosition.RIGHT -> ReaderPreferences.StatusBarAlignment.RIGHT
             else -> ReaderPreferences.StatusBarAlignment.CENTER
         }
+        // 页码并入状态栏时，独立的页码指示器让位，避免显示两遍。
+        val pageInStatusBar = showPageNumber && ReaderPreferences.StatusItem.PAGE_NUMBER in statusItems
+        val enhanceStatus = state.enhanceStatus?.takeIf { it.isNotEmpty() }?.let { raw ->
+            val statusItemSelected = ReaderPreferences.StatusItem.ENHANCE_STATUS in statusItems
+            val inPanel = state.inPanelReadingMode
+            when {
+                // 状态栏选中了超分状态：普通模式若详细角标开启则详细优先，不重复；分镜模式显示精简状态。
+                statusItemSelected -> if (!inPanel && showDetailedEnhance) null else raw
+                // 状态栏没选超分状态：普通模式不显示；分镜模式在详细角标开启时兜底显示精简状态。
+                else -> if (inPanel && showDetailedEnhance) raw else null
+            }
+        }
         val settingsScreenModel = remember {
             ReaderSettingsScreenModel(
                 readerState = viewModel.state,
@@ -460,6 +509,16 @@ class ReaderActivity : BaseActivity() {
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
+            val currentFolder = currentArchiveFolder(state)
+            val displayCurrentPage = if (currentFolder != null) {
+                (state.currentPage - currentFolder.pageIndex).coerceIn(1, currentFolder.pageCount)
+            } else {
+                state.currentPage
+            }
+            val displayTotalPages = currentFolder?.pageCount ?: state.totalPages
+            val panelCurrent = state.panelProgress?.current ?: 0
+            val panelTotal = state.panelProgress?.total ?: 0
+
             if (!state.menuVisible && showPageNumber && !pageInStatusBar) {
                 // Komiho: 页码位置可配（默认居中）。用 AbsoluteAlignment 表达「物理左右」，
                 // 不随排版方向（RTL 日漫）翻转 —— 设置项写的是「左下 / 右下」。
@@ -469,8 +528,11 @@ class ReaderActivity : BaseActivity() {
                     else -> Alignment.BottomCenter
                 }
                 ReaderPageIndicator(
-                    currentPage = state.currentPage,
-                    totalPages = state.totalPages,
+                    currentPage = displayCurrentPage,
+                    totalPages = displayTotalPages,
+                    items = listOf(ReaderPreferences.StatusItem.PAGE_NUMBER),
+                    panelCurrent = panelCurrent,
+                    panelTotal = panelTotal,
                     modifier = Modifier
                         .align(indicatorAlignment)
                         // Komiho: 靠边时的退让量。圆角屏（R 角）上贴边会被弧线切掉一角，
@@ -507,14 +569,26 @@ class ReaderActivity : BaseActivity() {
             // ReaderBottomBar 的地盘，叠上去会互相遮挡。
             if (!state.menuVisible && showStatusBar) {
                 // 页码项尊重「显示页码」总开关：关掉时即使 chip 里勾了也不画。
-                val itemsToRender = if (showPageNumber) {
-                    statusBarItems
+                val baseItems = if (showPageNumber) {
+                    statusItems
                 } else {
-                    statusBarItems.filter { it != ReaderPreferences.StatusItem.PAGE_NUMBER }
+                    statusItems.filter { it != ReaderPreferences.StatusItem.PAGE_NUMBER }
+                }
+                // 分镜模式兜底显示的增强状态若未在 chip 中勾选，追加为一项。
+                val itemsToRender = if (
+                    enhanceStatus != null &&
+                    ReaderPreferences.StatusItem.ENHANCE_STATUS !in baseItems
+                ) {
+                    baseItems + ReaderPreferences.StatusItem.ENHANCE_STATUS
+                } else {
+                    baseItems
                 }
                 ReaderStatusBar(
-                    currentPage = state.currentPage,
-                    totalPages = state.totalPages,
+                    currentPage = displayCurrentPage,
+                    totalPages = displayTotalPages,
+                    panelCurrent = panelCurrent,
+                    panelTotal = panelTotal,
+                    enhanceStatus = enhanceStatus,
                     items = itemsToRender,
                     atTop = statusBarAtTop,
                     timeAlignment = statusBarTimeAlignment,
@@ -730,6 +804,11 @@ class ReaderActivity : BaseActivity() {
                     onDismissRequest = onDismissRequest,
                     screenModel = settingsScreenModel,
                     chapters = chapters,
+                    archiveFolders = state.currentChapter?.archiveFolders.orEmpty(),
+                    onClickArchiveFolder = { folder ->
+                        moveToPageIndex(folder.pageIndex)
+                        onDismissRequest()
+                    },
                     onClickChapter = {
                         viewModel.loadNewChapterFromDialog(it)
                         onDismissRequest()
@@ -788,7 +867,7 @@ class ReaderActivity : BaseActivity() {
                             }
                         }
                     },
-                    state.dateRelativeTime,
+                    dateRelativeTime = state.dateRelativeTime,
                 )
             }
             // SY --> Komiho: 阅读器内按页书签列表
@@ -977,6 +1056,10 @@ class ReaderActivity : BaseActivity() {
             return
         }
 
+        // Komiho: E-Ink 下工具栏/进度条走不透明纯色分支（见 ReaderAppBars）。
+        val uiPreferences = remember { Injekt.get<UiPreferences>() }
+        val einkMode by uiPreferences.einkMode.collectAsState()
+
         // SY: Komga 内部 scheme 源无真实网页地址，隐藏 WebView/浏览器/分享 三类辅助按钮
         val readerSource = viewModel.getSource()
         val isHttpSource = readerSource is HttpSource && readerSource.id != KomgaSource.ID
@@ -1000,6 +1083,10 @@ class ReaderActivity : BaseActivity() {
             readerPreferences.readerBottomButtons.changes()
         }.collectAsState(emptySet())
         val dualPageSplitPaged by readerPreferences.dualPageSplitPaged.collectAsState()
+        val panelReadingEnabled by readerPreferences.panelReading.collectAsState()
+        val webtoonPanelReadingEnabled by readerPreferences.webtoonPanelReading.collectAsState()
+        val isWebtoonReadingMode = readingMode == ReadingMode.WEBTOON.flagValue ||
+            readingMode == ReadingMode.CONTINUOUS_VERTICAL.flagValue
         // SY <--
 
         val verticalNavigatorModes by readerPreferences.verticalNavigator.collectAsState()
@@ -1008,6 +1095,15 @@ class ReaderActivity : BaseActivity() {
         )
         val verticalNavigatorOnLeft by readerPreferences.verticalNavigatorOnLeft.collectAsState()
         val verticalNavigatorHeight by readerPreferences.verticalNavigatorHeight.collectAsState()
+
+        val currentFolder = currentArchiveFolder(state)
+        val folderPageOffset = currentFolder?.pageIndex ?: 0
+        val displayCurrentPage = if (currentFolder != null) {
+            (state.currentPage - currentFolder.pageIndex).coerceIn(1, currentFolder.pageCount)
+        } else {
+            state.currentPage
+        }
+        val displayTotalPages = currentFolder?.pageCount ?: state.totalPages
 
         // SY --> Komiho: 进度气泡缩略图——Komga 远程走 MangaCover（服务端预生成 300px，零本地解码）；
         // 本地 / SMB / WebDAV / 远程 HttpSource 复用章节 PageLoader 加载页原图作为缩图（ReaderPageThumbnailFetcher）。
@@ -1021,6 +1117,7 @@ class ReaderActivity : BaseActivity() {
             state.currentChapter?.pageLoader,
             state.currentChapter?.pages,
             bubbleEnabled,
+            folderPageOffset,
         ) {
             if (!bubbleEnabled) {
                 null
@@ -1034,7 +1131,7 @@ class ReaderActivity : BaseActivity() {
                             mangaId = 0L,
                             sourceId = KomgaSource.ID,
                             isMangaFavorite = false,
-                            ogUrl = client.pageThumbnailUrl(bookId, page + 1),
+                            ogUrl = client.pageThumbnailUrl(bookId, page + folderPageOffset + 1),
                             lastModified = 0L,
                         )
                     }
@@ -1049,11 +1146,12 @@ class ReaderActivity : BaseActivity() {
                 if (pageLoader != null && pages != null) {
                     val chKey = state.currentChapter?.chapter?.url ?: "local"
                     val model: (Int) -> Any? = { page: Int ->
-                        if (page in pages.indices) {
+                        val actualPage = page + folderPageOffset
+                        if (actualPage in pages.indices) {
                             ReaderPageThumbnailRequest(
-                                key = "$chKey#$page",
+                                key = "$chKey#$actualPage",
                                 pageLoader = pageLoader,
-                                readerPage = pages[page],
+                                readerPage = pages[actualPage],
                             )
                         } else {
                             null
@@ -1099,14 +1197,21 @@ class ReaderActivity : BaseActivity() {
             },
             verticalNavigatorHeight = verticalNavigatorHeight / 100f,
             onNextChapter = ::loadNextChapter,
-            enabledNext = state.viewerChapters?.nextChapter != null,
+            enabledNext = state.viewerChapters?.nextChapter != null ||
+                adjacentArchiveFolder(state, forward = true) != null,
             onPreviousChapter = ::loadPreviousChapter,
-            enabledPrevious = state.viewerChapters?.prevChapter != null,
-            currentPage = state.currentPage,
-            totalPages = state.totalPages,
-            onPageIndexChange = {
+            enabledPrevious = state.viewerChapters?.prevChapter != null ||
+                adjacentArchiveFolder(state, forward = false) != null,
+            currentPage = displayCurrentPage,
+            totalPages = displayTotalPages,
+            onPageIndexChange = { localIndex ->
                 isScrollingThroughPages = true
-                moveToPageIndex(it)
+                val globalIndex = if (currentFolder != null) {
+                    currentFolder.pageIndex + localIndex.coerceIn(0, currentFolder.pageCount - 1)
+                } else {
+                    localIndex
+                }
+                moveToPageIndex(globalIndex)
             },
             onPageIndexChangeFinished = {
                 isScrollingThroughPages = false
@@ -1165,7 +1270,21 @@ class ReaderActivity : BaseActivity() {
                 }
             },
             onClickShiftPage = ::shiftDoublePages,
+            panelReadingEnabled = if (isWebtoonReadingMode) webtoonPanelReadingEnabled else panelReadingEnabled,
+            onTogglePanelReading = {
+                val pref = if (isWebtoonReadingMode) {
+                    readerPreferences.webtoonPanelReading
+                } else {
+                    readerPreferences.panelReading
+                }
+                val enabled = !pref.get()
+                pref.set(enabled)
+                menuToggleToast?.cancel()
+                menuToggleToast = toast(if (enabled) MR.strings.on else MR.strings.off)
+            },
             // SY <--
+            // Komiho: E-Ink 下工具栏/进度条改不透明纯色 + 描边。
+            einkMode = einkMode,
         )
     }
 
@@ -1181,14 +1300,8 @@ class ReaderActivity : BaseActivity() {
                             if (!viewModel.state.value.menuVisible) {
                                 viewModel.state.value.viewer.let { v ->
                                     when (v) {
-                                        is PagerViewer -> v.moveToNext()
-                                        is WebtoonViewer -> {
-                                            if (readerPreferences.smoothAutoScroll.get()) {
-                                                v.linearScroll(interval)
-                                            } else {
-                                                v.scrollDown()
-                                            }
-                                        }
+                                        is PagerViewer -> v.autoReadAdvance()
+                                        is WebtoonViewer -> v.autoReadAdvance(interval)
                                     }
                                 }
                                 delay(interval)
@@ -1537,8 +1650,15 @@ class ReaderActivity : BaseActivity() {
         openingHint = TextView(this).apply {
             text = getString(R.string.loading_opening)
             textSize = 14f
-            // 阅读器背景为深色，用浅灰保证可见；浅色背景下同为可读灰阶。
-            setTextColor(android.graphics.Color.LTGRAY)
+            // 阅读器背景为深色，用浅灰保证可见；E-Ink 阅读背景恒为白，浅灰会糊在白底上，
+            // 改用纯黑（issue #20）。
+            setTextColor(
+                if (Injekt.get<UiPreferences>().isEinkModeActive) {
+                    android.graphics.Color.BLACK
+                } else {
+                    android.graphics.Color.LTGRAY
+                },
+            )
             gravity = Gravity.CENTER
             isClickable = false
             isFocusable = false
@@ -1586,6 +1706,41 @@ class ReaderActivity : BaseActivity() {
     }
 
     /**
+     * 当前页所属的归档图片文件夹；只有多文件夹归档才返回，用于把进度/上一个下一个限定在文件夹内。
+     */
+    private fun archiveFolderOf(chapter: ReaderChapter?, pageIndex: Int): ArchiveFolder? {
+        if (pageIndex < 0) return null
+        val folders = chapter?.archiveFolders ?: return null
+        if (folders.size <= 1) return null
+        return folders.firstOrNull { pageIndex >= it.pageIndex && pageIndex < it.pageIndex + it.pageCount }
+    }
+
+    private fun currentArchiveFolder(state: ReaderViewModel.State): ArchiveFolder? =
+        archiveFolderOf(state.currentChapter, state.currentPage - 1)
+
+    private fun adjacentArchiveFolder(state: ReaderViewModel.State, forward: Boolean): ArchiveFolder? {
+        val folders = state.currentChapter?.archiveFolders ?: return null
+        if (folders.size <= 1) return null
+        val pageIndex = state.currentPage - 1
+        if (pageIndex < 0) return null
+        val currentIndex = folders.indexOfFirst { pageIndex in it.pageIndex until it.pageIndex + it.pageCount }
+            .takeIf { it >= 0 }
+            ?: folders.indexOfLast { it.pageIndex <= pageIndex }
+        val targetIndex = when {
+            currentIndex >= 0 -> currentIndex + if (forward) 1 else -1
+            forward -> 0
+            else -> -1
+        }
+        return folders.getOrNull(targetIndex)
+    }
+
+    private fun moveToAdjacentArchiveFolder(forward: Boolean): Boolean {
+        val target = adjacentArchiveFolder(viewModel.state.value, forward) ?: return false
+        moveToPageIndex(target.pageIndex)
+        return true
+    }
+
+    /**
      * Moves the viewer to the given page [index]. It does nothing if the viewer is null or the
      * page is not found.
      */
@@ -1597,13 +1752,32 @@ class ReaderActivity : BaseActivity() {
     }
 
     /**
+     * Komiho: 点击区域自定义动作为「上一章 / 下一章」时由 viewer 调用。
+     * 没有相邻章节时直接忽略（避免 loadXxxChapter 后 moveToPageIndex(0) 把当前章跳到首页）。
+     */
+    fun tapPreviousChapter() {
+        if (viewModel.state.value.viewerChapters?.prevChapter == null) return
+        loadPreviousChapter()
+    }
+
+    fun tapNextChapter() {
+        if (viewModel.state.value.viewerChapters?.nextChapter == null) return
+        loadNextChapter()
+    }
+
+    /**
      * Tells the presenter to load the next chapter and mark it as active. The progress dialog
      * should be automatically shown.
      */
     private fun loadNextChapter() {
+        // 归档多文件夹：先跳下一个文件夹，最后一个文件夹才继续走下一章节/文件。
+        if (moveToAdjacentArchiveFolder(forward = true)) return
+        viewModel.armManualChapterJumpGuard()
         lifecycleScope.launch {
             viewModel.loadNextChapter()
-            moveToPageIndex(0)
+            viewModel.markManualChapterJumpIssued()
+            moveToPageIndex(manualChapterTargetPageIndex())
+            viewModel.clearPendingManualChapterJumpGuard()
         }
     }
 
@@ -1612,10 +1786,25 @@ class ReaderActivity : BaseActivity() {
      * should be automatically shown.
      */
     private fun loadPreviousChapter() {
+        if (moveToAdjacentArchiveFolder(forward = false)) return
+        viewModel.armManualChapterJumpGuard()
         lifecycleScope.launch {
             viewModel.loadPreviousChapter()
-            moveToPageIndex(0)
+            viewModel.markManualChapterJumpIssued()
+            moveToPageIndex(manualChapterTargetPageIndex())
+            viewModel.clearPendingManualChapterJumpGuard()
         }
+    }
+
+    /**
+     * 手动上一话/下一话的落点：有保存进度则恢复上次阅读页，否则从第 1 页开始。
+     * 自动续章不经过这里，仍从下一话开头/过渡页进入。
+     */
+    private fun manualChapterTargetPageIndex(): Int {
+        val chapter = viewModel.state.value.viewerChapters?.currChapter ?: return 0
+        val pages = chapter.pages ?: return 0
+        val saved = chapter.chapter.last_page_read
+        return if (saved in 1..pages.lastIndex) saved else 0
     }
 
     /**
@@ -1625,17 +1814,20 @@ class ReaderActivity : BaseActivity() {
     @SuppressLint("SetTextI18n")
     fun onPageSelected(page: ReaderPage, hasExtraPage: Boolean = false) {
         // SY -->
+        // 多文件夹归档：章节/进度/页码按当前文件夹计数，底层仍保存全局页索引。
+        val folderOffset = archiveFolderOf(page.chapter, page.index)?.pageIndex ?: 0
+        val pageNumber = page.number - folderOffset
         val currentPageText = if (hasExtraPage) {
             val invertDoublePage = (viewModel.state.value.viewer as? PagerViewer)?.config?.invertDoublePages ?: false
             if ((resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_LTR) xor
                 invertDoublePage
             ) {
-                "${page.number}-${page.number + 1}"
+                "$pageNumber-${pageNumber + 1}"
             } else {
-                "${page.number + 1}-${page.number}"
+                "${pageNumber + 1}-$pageNumber"
             }
         } else {
-            "${page.number}"
+            "$pageNumber"
         }
         viewModel.onPageSelected(page, currentPageText, hasExtraPage)
         // SY <--
@@ -1669,20 +1861,6 @@ class ReaderActivity : BaseActivity() {
         // SY -->
         viewModel.openPageDialog(page, extraPage)
         // SY <--
-    }
-
-    /**
-     * Komiho: 点击区域自定义动作为「上一章 / 下一章」时由 viewer 调用。
-     * 没有相邻章节时直接忽略（避免 loadXxxChapter 后 moveToPageIndex(0) 把当前章跳到首页）。
-     */
-    fun tapPreviousChapter() {
-        if (viewModel.state.value.viewerChapters?.prevChapter == null) return
-        loadPreviousChapter()
-    }
-
-    fun tapNextChapter() {
-        if (viewModel.state.value.viewerChapters?.nextChapter == null) return
-        loadNextChapter()
     }
 
     /**
@@ -1832,19 +2010,40 @@ class ReaderActivity : BaseActivity() {
     private inner class ReaderConfig {
 
         /**
-         * Komiho: 页面图层滤镜。叠加顺序：先灰度/反色，后纸色坡道（纸色为最终视觉，
-         * 保证纸档下页面与容器衬底同色）。纸色走 ColorMatrix 坡道映射，不进解码通道。
+         * Komiho: 页面图层滤镜。叠加顺序：灰度 → 图像亮度/对比度 → 反色 → 纸色坡道
+         * （纸色为最终视觉，保证纸档下页面与容器衬底同色）。全部走 ColorMatrix，
+         * 不进解码通道、不改像素：调节即时生效，且不占额外内存。
          */
         private fun getCombinedPaint(
             grayscale: Boolean,
             invertedColors: Boolean,
             paperStyle: ReaderTheme.PaperStyle?,
+            brightness: Float,
+            contrast: Float,
         ): Paint {
             return Paint().apply {
                 colorFilter = ColorMatrixColorFilter(
                     ColorMatrix().apply {
                         if (grayscale) {
                             setSaturation(0f)
+                        }
+                        // Komiho: 图像亮度 / 对比度 —— 线性变换，ColorMatrix 可以精确表达：
+                        //   out = (in - 128) * contrast + 128 + brightness
+                        // 注意 ColorMatrix 的 offset 单位是 0..255（不是 0..1）。
+                        // 位置在灰度之后、反色/纸色之前：纸色是坡道映射，若在它之后再拉对比度，
+                        // 纸色会被一起拉偏。
+                        if (contrast != 1f || brightness != 0f) {
+                            val offset = 128f * (1f - contrast) + brightness
+                            postConcat(
+                                ColorMatrix(
+                                    floatArrayOf(
+                                        contrast, 0f, 0f, 0f, offset,
+                                        0f, contrast, 0f, 0f, offset,
+                                        0f, 0f, contrast, 0f, offset,
+                                        0f, 0f, 0f, 1f, 0f,
+                                    ),
+                                ),
+                            )
                         }
                         if (invertedColors) {
                             postConcat(
@@ -1919,15 +2118,28 @@ class ReaderActivity : BaseActivity() {
                 .onEach(::setCustomBrightness)
                 .launchIn(lifecycleScope)
 
+            // Komiho: 显示层滤镜的全部参数 —— 任一变化就重建 paint
+            //（灰度 / 反色 / 纸色 / 图像亮度 / 图像对比度）。setLayerPaint 内部直接读偏好，
+            // 这里只负责触发。
             combine(
                 readerPreferences.grayscale.changes(),
                 readerPreferences.invertedColors.changes(),
                 // Komiho: 背景档位也要进滤镜流——纸化档位（羊皮纸/牛皮纸）需要叠纸色矩阵。
                 readerPreferences.readerTheme.changes(),
-            ) { grayscale, invertedColors, theme -> Triple(grayscale, invertedColors, theme) }
-                .onEach { (grayscale, invertedColors, theme) ->
-                    setLayerPaint(grayscale, invertedColors, theme)
-                }
+                readerPreferences.brightnessFilter.changes(),
+                readerPreferences.brightnessFilterValue.changes(),
+            ) { _, _, _, _, _ -> Unit }
+                .combine(readerPreferences.contrastFilter.changes()) { _, _ -> Unit }
+                .combine(readerPreferences.contrastFilterValue.changes()) { _, _ -> Unit }
+                .onEach { setLayerPaint() }
+                .launchIn(lifecycleScope)
+
+            // Komiho: 伽马单独一条（Android 12 以下 applyGammaEffect 内部直接返回）。
+            combine(
+                readerPreferences.gammaFilter.changes(),
+                readerPreferences.gammaFilterValue.changes(),
+            ) { _, _ -> Unit }
+                .onEach { applyGammaEffect() }
                 .launchIn(lifecycleScope)
 
             combine(
@@ -2040,22 +2252,104 @@ class ReaderActivity : BaseActivity() {
             viewModel.setBrightnessOverlayValue(value)
         }
 
-        private fun setLayerPaint(grayscale: Boolean, invertedColors: Boolean, theme: Int) {
+        /** Komiho: 伽马 shader / effect（只创建一次，之后只改 uniform；用 Any 存避免低版本加载 API 31 类）。 */
+        private var gammaShader: Any? = null
+        private var gammaRenderEffect: Any? = null
+
+        /**
+         * Komiho: shader 编译失败的闩锁。
+         *
+         * SkSL 编译结果是确定的（同一份源码同一台设备要么能编、要么不能），
+         * 失败后再重试只会每拖一下滑杆就抛一次异常、刷一条日志 —— 拽住它，一次就够。
+         */
+        private var gammaShaderFailed = false
+
+        /**
+         * Komiho: 显示层滤镜统一入口（灰度 / 图像亮度 / 图像对比度 / 反色 / 纸色 + 伽马）。
+         *
+         * 全部作用于 `viewerContainer` 的合成层：参数一变只重建 paint 后重绘，
+         * 不重新解码、不碰任何图片缓存 —— 所以拖动滑杆时外圈画面能实时跟着变。
+         */
+        private fun setLayerPaint() {
             // Komiho: E-Ink 灰阶化开启时，「灰度」这一项必须让位 ——
             // 我们的量化已经把像素压到面板的 16 级真实档位，再套一层
             // ColorMatrix.setSaturation(0) 就是**二次**非线性压缩，层次会塌掉
             // （表现是整页发灰、发闷）。反色（黑白墨水屏上的常用功能）不受影响，
             // 它作用在已量化的像素上且语义不同。
-            val effectiveGrayscale = grayscale && !Injekt.get<UiPreferences>().isEinkGrayscaleActive
+            val effectiveGrayscale = readerPreferences.grayscale.get() &&
+                !Injekt.get<UiPreferences>().isEinkGrayscaleActive
+            val invertedColors = readerPreferences.invertedColors.get()
+            // Komiho: 图像亮度 / 对比度（线性，所有 Android 版本可用）。
+            // 滑杆 −100…100 映射为：亮度 ±[BRIGHTNESS_MAX_OFFSET]、对比度 0.5…2.0 倍。
+            val brightness = if (readerPreferences.brightnessFilter.get()) {
+                readerPreferences.brightnessFilterValue.get().coerceIn(-100, 100) / 100f * BRIGHTNESS_MAX_OFFSET
+            } else {
+                0f
+            }
+            val contrast = if (readerPreferences.contrastFilter.get()) {
+                // 正负方向幅度不同：加对比最多 2.0 倍，减对比最多到 0.5 倍（再低就整片发灰）。
+                val raw = readerPreferences.contrastFilterValue.get().coerceIn(-100, 100) / 100f
+                if (raw >= 0f) 1f + raw else 1f + raw * 0.5f
+            } else {
+                1f
+            }
             // Komiho: 纸化档位（羊皮纸/牛皮纸）在既有滤镜之后再叠一层纸色坡道，
             // 白场漫画的纸面变为纸色；不进解码通道，仅合成层生效。
-            val paperStyle = ReaderTheme.paperStyleOf(theme)
-            val paint = if (effectiveGrayscale || invertedColors || paperStyle != null) {
-                getCombinedPaint(effectiveGrayscale, invertedColors, paperStyle)
+            val paperStyle = ReaderTheme.paperStyleOf(readerPreferences.readerTheme.get())
+            val paint = if (
+                effectiveGrayscale ||
+                invertedColors ||
+                paperStyle != null ||
+                brightness != 0f ||
+                contrast != 1f
+            ) {
+                getCombinedPaint(effectiveGrayscale, invertedColors, paperStyle, brightness, contrast)
             } else {
                 null
             }
             binding.viewerContainer.setLayerType(LAYER_TYPE_HARDWARE, paint)
+            applyGammaEffect()
+        }
+
+        /**
+         * Komiho: 伽马 —— 幂函数，`ColorMatrix`（仿射变换）表达不出来，只能走 RuntimeShader。
+         * Android 12 以下没有公开 API 能在显示层做，UI 侧直接置灰，这里也直接跳过。
+         */
+        private fun applyGammaEffect() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+            // 「是否启用 / 是否中性」统一由 gammaValueOrNull 判断（低版本的解码期 LUT 也用它）。
+            val gamma = readerPreferences.gammaValueOrNull()
+            applyGammaEffectS(gamma != null, gamma ?: 1f)
+        }
+
+        @RequiresApi(Build.VERSION_CODES.S)
+        private fun applyGammaEffectS(enabled: Boolean, gamma: Float) {
+            val view = binding.viewerContainer
+            if (!enabled) {
+                if (gammaRenderEffect != null) {
+                    view.setRenderEffect(null)
+                    gammaRenderEffect = null
+                }
+                return
+            }
+            if (gammaShaderFailed) return
+            try {
+                val shader = (gammaShader as? RuntimeShader)
+                    ?: RuntimeShader(GAMMA_SHADER).also { gammaShader = it }
+                // 只更新 uniform，不重建 shader —— SkSL 在设备上要编译，频繁重建会卡。
+                shader.setFloatUniform("gamma", gamma)
+                // 注意：child shader 的 uniform 名不能用 `input`（AGSL 保留字，
+                // 编译期直接报 "name 'input' is reserved"），这里用 `page`。
+                val effect = RenderEffect.createRuntimeShaderEffect(shader, "page")
+                view.setRenderEffect(effect)
+                gammaRenderEffect = effect
+            } catch (e: Throwable) {
+                // 个别 ROM 的 RuntimeShader 不可用：退回无伽马，绝不因此让页面画不出来。
+                DiagLog.w("ReaderFilter", "伽马 shader 不可用: ${e.message}")
+                gammaShaderFailed = true
+                view.setRenderEffect(null)
+                gammaRenderEffect = null
+            }
         }
     }
 }
@@ -2068,3 +2362,37 @@ class ReaderActivity : BaseActivity() {
  */
 private val PAGE_NUMBER_EDGE_INSET = 28.dp
 private val PAGE_NUMBER_EDGE_LIFT = 10.dp
+
+/**
+ * Komiho: 图像亮度滑杆（−100…100）对应的最大像素偏移（255 制）。
+ *
+ * 取 ±40 是刻意保守的：墨水屏动态范围窄，再大就直接死黑或糊成一片。
+ * 用户觉得不够时再推到底，而不是一上手就把图调坏。
+ */
+private const val BRIGHTNESS_MAX_OFFSET = 40f
+
+/**
+ * Komiho: 伽马 AGSL（`RuntimeShader`，Android 12+）。
+ *
+ * 只做幂变换，端点 0/1 固定 —— 这样它和对比度/亮度（ColorMatrix 那一段）串联时
+ * 语义不会互相污染：伽马挪中间调，对比度绕 128 拉伸，亮度平移。
+ */
+private const val GAMMA_SHADER = """
+uniform shader page;
+uniform float gamma;
+
+half4 main(float2 coord) {
+    half4 color = page.eval(coord);
+    float3 rgb = clamp(float3(color.rgb), 0.0, 1.0);
+    rgb = pow(rgb, float3(gamma));
+    return half4(half3(rgb), color.a);
+}
+"""
+
+/**
+ * Komiho (issue #17): 进阅读器后等多久再检查堆余量。
+ *
+ * 必须晚于首屏页图解码——太早检查看到的是「还没开始吃内存」的假宽裕，
+ * 而首屏那几张大图恰恰是最需要余量的时刻。
+ */
+private const val READER_TRIM_DELAY_MS = 2_000L

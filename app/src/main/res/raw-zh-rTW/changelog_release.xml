@@ -5,7 +5,19 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
-    <changelogversion versionName="1.9.24" changeDate="December 26,2026">
+        <changelogversion versionName="2.0.0" changeDate="December 29,2026">
+        <changelogtext>[b]Komiho 2.0.0[/b]（同步上游 2.0.0 新功能，保留本分支 1.9.x 全部客製化）</changelogtext>
+        <changelogtext>[b]重做 MTK NPU 圖像增強，感謝 Github@AngusHong 的測試回饋，需更新 [MTK 模型包](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-mediatek.apk)[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 頁漫分鏡閱讀：自動辨識分鏡，實現經典布卡漫畫式逐格閱讀</changelogtext>
+        <changelogtext>[b]新增[/b] 條漫分鏡閱讀：自動辨識分鏡，條漫變頁漫，大幅提升條漫閱讀體驗</changelogtext>
+        <changelogtext>[b]新增[/b] 壓縮檔內多資料夾現在支援跳轉</changelogtext>
+        <changelogtext>[b]優化[/b] 閱讀器狀態列，現在可顯示圖像增強狀態與分鏡進度</changelogtext>
+        <changelogtext>[b]優化[/b] 115 支援散圖閱讀、EPUB/PDF/MOBI、自動續卷與清單封面，與其他來源一致</changelogtext>
+        <changelogtext>[b]優化[/b] NPU 增強現在支援高通驍龍 8EE6/8E6 [V85 模型包](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-v85.apk)</changelogtext>
+        <changelogtext>[b]Windows 即時超分漫畫閱讀軟體 [NeeView+](https://github.com/ruzhe85/NeeView-Plus/releases) 已經發布，4K 螢幕看漫畫不燒心[/b]</changelogtext>
+        <changelogtext>[b]MTK 機型支援情況[/b] 天璣 7 系（7300/7500 等）、8 系（8300 等）、9 系（9000/9200/9300/9400）及新 NPU 9500 已測試可用；9600/9600 Pro 暫不支援。首次使用需編譯，取決於廠商韌體中的 NeuroPilot 與 NPU 驅動，失敗會回落到 GPU 模式</changelogtext>
+    </changelogversion>
+<changelogversion versionName="1.9.24" changeDate="December 26,2026">
         <changelogtext>[b]Komiho 1.9.24[/b]</changelogtext>
         <changelogtext>[b]新增[/b] 書架目錄樹支援長按資料夾/書籍：可選擇「重新命名」或「刪除原資料夾 / 刪除原檔案」（本機、WebDAV、SMB 來源生效，115 來源暫不支援）；刪除前會二次確認並列出將刪除的條目，刪除資料夾會連同其中全部內容一起刪除，不可復原</changelogtext>
         <changelogtext>[b]新增[/b] 書架目錄樹多選模式支援資料夾與書籍一起多選，多選操作列新增「刪除原檔案」（原「全選本層書籍」改為「全選本層」，同時選取本層的資料夾與書籍）</changelogtext>

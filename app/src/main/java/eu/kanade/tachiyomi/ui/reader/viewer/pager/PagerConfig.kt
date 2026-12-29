@@ -1,7 +1,10 @@
 package eu.kanade.tachiyomi.ui.reader.viewer.pager
 
+import android.content.res.Configuration
 import android.graphics.Color
+import android.os.Build
 import androidx.annotation.ColorInt
+import eu.kanade.tachiyomi.ui.reader.panel.PanelOrderingMode
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerConfig
@@ -62,6 +65,29 @@ class PagerConfig(
 
     var navigateToPan = false
         private set
+
+    /**
+     * Komiho: 分镜阅读（测试）。
+     *
+     * 只改点击导航语义，不改图像像素，因此不接入 imagePropertyChangedListener，也不会
+     * 触发 adapter 重建 / 重新解码。垂直 Pager 与 Webtoon 不支持，由 viewer 侧拦掉。
+     */
+    var panelReading = readerPreferences.panelReading.get()
+        private set
+
+    var panelReadingChangedListener: ((Boolean) -> Unit)? = null
+
+    /** Komiho: 分镜阅读顺序策略。变化只清分镜结果缓存，不重解码页面。 */
+    var panelOrderingMode = PanelOrderingMode.fromPreference(readerPreferences.panelOrderingMode.get())
+        private set
+
+    var panelOrderingChangedListener: (() -> Unit)? = null
+
+    /** Komiho: 新页分镜预览；关闭后新页检测完成直接进入第一个分镜。 */
+    var panelPreview = readerPreferences.panelPreview.get()
+        private set
+
+    var panelPreviewChangedListener: ((Boolean) -> Unit)? = null
 
     var landscapeZoom = false
         private set
@@ -130,7 +156,9 @@ class PagerConfig(
      * 「横屏开拆分后双页合不起来」。
      */
     val dualPageSplitActive: Boolean
-        get() = dualPageSplit && !doublePages
+        get() = dualPageSplit &&
+            !doublePages &&
+            viewer.activity.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
     var invertDoublePages = false
 
@@ -212,9 +240,35 @@ class PagerConfig(
             .register({ }, { imagePropertyChangedListener?.invoke() })
         readerPreferences.aiAreaDownscaleStrength
             .register({ }, { imagePropertyChangedListener?.invoke() })
+        // Komiho: 12 以下的伽马走解码期 LUT（改像素），改了必须重渲染当前页；12+ 由显示层
+        // shader 即时生效，不需要（也不该）触发整页重解码。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            readerPreferences.gammaFilter
+                .register({ }, { imagePropertyChangedListener?.invoke() })
+            readerPreferences.gammaFilterValue
+                .register({ }, { imagePropertyChangedListener?.invoke() })
+        }
 
         readerPreferences.navigateToPan
             .register({ navigateToPan = it })
+
+        readerPreferences.panelReading
+            .register(
+                { panelReading = it },
+                { panelReadingChangedListener?.invoke(it) },
+            )
+
+        readerPreferences.panelOrderingMode
+            .register(
+                { panelOrderingMode = PanelOrderingMode.fromPreference(it) },
+                { panelOrderingChangedListener?.invoke() },
+            )
+
+        readerPreferences.panelPreview
+            .register(
+                { panelPreview = it },
+                { panelPreviewChangedListener?.invoke(it) },
+            )
 
         readerPreferences.landscapeZoom
             .register({ landscapeZoom = it }, { imagePropertyChangedListener?.invoke() })
@@ -367,6 +421,23 @@ class PagerConfig(
         append('|').append(if (dualPageSplitActive) "split" else "merged")
     }
 
+    /**
+     * Komiho: 分镜检测缓存只关心“页面几何”，不关心增强模型、亮度等像素设置。
+     * 拆页/合并/旋转/裁边/中缝都会改变最终显示内容，必须进入指纹。
+     */
+    fun panelGeometryFingerprint(): String = buildString {
+        append("split=").append(dualPageSplitActive)
+        append("|double=").append(doublePages)
+        append("|rotate=").append(dualPageRotateToFit)
+        append("|rotateInvert=").append(dualPageRotateToFitInvert)
+        append("|dualPageInvert=").append(dualPageInvert)
+        append("|invertDouble=").append(invertDoublePages)
+        append("|crop=").append(imageCropBorders)
+        append("|cropAggressive=").append(imageCropBordersAggressive)
+        append("|centerMargin=").append(centerMarginType)
+        append("|panelOrder=").append(panelOrderingMode.name)
+    }
+
     override fun defaultNavigation(): ViewerNavigation {
         return when (viewer) {
             is VerticalPagerViewer -> LNavigation()
@@ -422,7 +493,7 @@ class PagerConfig(
     fun themeToColor(theme: Int) {
         pageCanvasColor = when (theme) {
             1 -> Color.BLACK
-            2 -> 0x202125
+            2 -> Color.rgb(0x20, 0x21, 0x25)
             else -> Color.WHITE
         }
     }

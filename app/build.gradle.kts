@@ -34,8 +34,8 @@ android {
 
         // Komiho: 正式版按 `chore: 版本号 x.y.z 并同步 changelog [release]` 发 ——
         // 工作流用这里的 versionName 组 tag（v{versionName}）并从 CHANGELOG*.md 抽该版本段落当说明，所以两者必须一致。
-        versionCode = 50
-        versionName = "1.9.24"
+        versionCode = 51
+        versionName = "2.0.0"
 
         buildConfigField("String", "UPSTREAM_VERSION", """"0.20.1"""")
 
@@ -206,9 +206,9 @@ android {
             // Cost: on-device storage for the QNN libraries. Trims since 2026-09-18/19:
             // libQnnModelDlc.so and the 79 MB libQnnHtpPrepare.so were both dropped
             // (neither is reached on the contextCreateFromBinary path), leaving
-            // libQnnHtp + libQnnSystem + five Skel/stub pairs, now taken from
-            // qnn-runtime 2.50.0. The APK download size is barely affected because
-            // these .so files compress well.
+            // libQnnHtp + libQnnSystem + six Skel/stub pairs (v69..v85), now taken from
+            // qnn-runtime 2.52.0 (the 2.51.0 aar has no V85 Skel/Stub). The APK download
+            // size is barely affected because these .so files compress well.
             useLegacyPackaging = true
             keepDebugSymbols += listOf(
                 "libandroidx.graphics.path",

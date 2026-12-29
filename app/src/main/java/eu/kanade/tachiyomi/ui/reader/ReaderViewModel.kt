@@ -576,6 +576,29 @@ class ReaderViewModel @JvmOverloads constructor(
     // SY <--
 
     /**
+     * 手动切换上一话/下一话前调用：让接下来加载的新章节跳过初始页的进度落库，
+     * 直到用户真的翻页（或先等到恢复的目标页被选中），避免刚加载就把进度写成第 0 页。
+     */
+    fun armManualChapterJumpGuard() {
+        pendingManualChapterGuard = true
+    }
+
+    fun clearPendingManualChapterJumpGuard() {
+        pendingManualChapterGuard = false
+    }
+
+    private var pendingManualChapterGuard = false
+    private var protectedProgressChapterId: Long? = null
+    private var protectedProgressPage = 0
+    private var protectedProgressTargetSeen = false
+    private var protectedProgressJumpIssued = false
+
+    /** 手动切章已调用 moveToPage() 后标记，用于区分跳转前的初始布局与跳转后的目标页/用户翻页。 */
+    fun markManualChapterJumpIssued() {
+        protectedProgressJumpIssued = true
+    }
+
+    /**
      * Loads the given [chapter] with this [loader] and updates the currently active chapters.
      * Callers must handle errors.
      */
@@ -594,6 +617,19 @@ class ReaderViewModel @JvmOverloads constructor(
         _openingChapterId = chapter.chapter.id
         // SY <--
         loader.loadChapter(chapter /* SY --> */, page/* SY <-- */)
+        // Komiho: 手动上一话/下一话：记录恢复目标页并启用初始进度保护（见 updateChapterProgress）。
+        if (pendingManualChapterGuard) {
+            pendingManualChapterGuard = false
+            val guardChapterId = chapter.chapter.id
+            if (guardChapterId != null) {
+                val pages = chapter.pages
+                val saved = chapter.chapter.last_page_read
+                protectedProgressChapterId = guardChapterId
+                protectedProgressPage = if (pages != null && saved in 1..pages.lastIndex) saved else 0
+                protectedProgressTargetSeen = false
+                protectedProgressJumpIssued = false
+            }
+        }
         // Komiho: 换章后重置「会话起始页」——每一章都重新判断用户是否已开始阅读。
         sessionStartPage = -1
         // SY --> Komiho: 整本下载已在 loader.loadChapter 内完成，其后只剩页面解码，不再属于「缓存中」。
@@ -815,7 +851,7 @@ class ReaderViewModel @JvmOverloads constructor(
 
     fun onViewerLoaded(viewer: Viewer?) {
         mutableState.update {
-            it.copy(viewer = viewer)
+            it.copy(viewer = viewer, inPanelReadingMode = false, enhanceStatus = null)
         }
     }
 
@@ -1337,7 +1373,40 @@ class ReaderViewModel @JvmOverloads constructor(
         readerChapter.requestedPage = pageIndex
         chapterPageIndex = pageIndex
 
-        if (!incognitoMode && page.status !is Page.State.Error) {
+        var suppressProgressPersist = false
+        val guardedChapterId = protectedProgressChapterId
+        if (guardedChapterId != null && guardedChapterId == readerChapter.chapter.id) {
+            if (protectedProgressPage == 0) {
+                if (pageIndex == 0) {
+                    protectedProgressTargetSeen = true
+                    // 目标是第 0 页时跳过落库，避免把已读/有旧进度的目标话重置成 0。
+                    suppressProgressPersist = true
+                } else if (!protectedProgressTargetSeen && !protectedProgressJumpIssued) {
+                    // 跳转前的错误初始布局页，跳过并继续保护。
+                    suppressProgressPersist = true
+                } else {
+                    // 目标页之后翻到其他页（或跳转完成后的真实页选择）：解除保护并正常保存。
+                    protectedProgressChapterId = null
+                    protectedProgressTargetSeen = false
+                    protectedProgressJumpIssued = false
+                }
+            } else if (!protectedProgressJumpIssued) {
+                // 目标页 >0 时，跳转前任何初始页选择都不落库；若是正确目标页则记为已见，避免跳转后无回调时卡死。
+                if (pageIndex == protectedProgressPage) protectedProgressTargetSeen = true
+                suppressProgressPersist = true
+            } else if (!protectedProgressTargetSeen) {
+                // 目标页可能是从上一页延伸过来的跨页分镜（实际 startPageIndex 略小），
+                // 这次仍视为恢复定位，不落库；下一次选择才是用户真正翻动。
+                protectedProgressTargetSeen = true
+                suppressProgressPersist = true
+            } else {
+                protectedProgressChapterId = null
+                protectedProgressTargetSeen = false
+                protectedProgressJumpIssued = false
+            }
+        }
+
+        if (!incognitoMode && page.status !is Page.State.Error && !suppressProgressPersist) {
             readerChapter.chapter.last_page_read = pageIndex
             sessionPageTurns++
 
@@ -1732,6 +1801,27 @@ class ReaderViewModel @JvmOverloads constructor(
 
     fun setDoublePages(doublePages: Boolean) {
         mutableState.update { it.copy(doublePages = doublePages) }
+    }
+
+    fun setPanelProgress(current: Int, total: Int) {
+        val progress = if (current in 1..total) PanelProgress(current, total) else null
+        mutableState.update { state ->
+            if (state.panelProgress == progress) state else state.copy(panelProgress = progress)
+        }
+    }
+
+    /** 当前显示内容的原始超分状态（"OK" / "SKIP"）；显示与否由状态栏/详细角标设置统一决定。 */
+    fun setEnhanceStatus(status: String?) {
+        mutableState.update { state ->
+            if (state.enhanceStatus == status) state else state.copy(enhanceStatus = status)
+        }
+    }
+
+    /** 当前是否处于分镜阅读内容显示中（页漫分镜卡片 / 条漫分镜）。 */
+    fun setPanelModeActive(active: Boolean) {
+        mutableState.update { state ->
+            if (state.inPanelReadingMode == active) state else state.copy(inPanelReadingMode = active)
+        }
     }
 
     fun openAutoScrollHelpDialog() {
@@ -2141,6 +2231,11 @@ class ReaderViewModel @JvmOverloads constructor(
         }
     }
 
+    data class PanelProgress(
+        val current: Int,
+        val total: Int,
+    )
+
     @Immutable
     data class State(
         val manga: Manga? = null,
@@ -2155,6 +2250,12 @@ class ReaderViewModel @JvmOverloads constructor(
         val viewer: Viewer? = null,
         val dialog: Dialog? = null,
         val menuVisible: Boolean = false,
+        /** 分镜卡片显示期间的分镜进度；非空时状态栏页码项显示为“当前分镜/总分镜 [当前页]”。 */
+        val panelProgress: PanelProgress? = null,
+        /** 当前显示内容是否为超分结果（"OK" / "SKIP"）；状态栏选中「超分状态」时显示。 */
+        val enhanceStatus: String? = null,
+        /** 当前是否在分镜阅读卡片/分镜浮层中显示（普通模式下详细角标会占用超分状态显示）。 */
+        val inPanelReadingMode: Boolean = false,
         @IntRange(from = -100, to = 100) val brightnessOverlayValue: Int = 0,
 
         // SY -->

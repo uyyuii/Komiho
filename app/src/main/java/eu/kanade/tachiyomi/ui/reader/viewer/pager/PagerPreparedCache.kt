@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.reader.viewer.pager
 
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
+import android.os.Build
 import coil3.BitmapImage
 import coil3.imageLoader
 import coil3.request.CachePolicy
@@ -98,6 +99,9 @@ class PagerPreparedCache(private val maxSize: Int = 3) {
     private val lock = Any()
     private val map = LinkedHashMap<Pair<ReaderPage, ReaderPage?>, PagerPreparedPage>(8, 0.75f, true)
 
+    /** 图像几何/配置代际；clear() 后旧 in-flight 结果不能写回。 */
+    private var generation = 0
+
     fun key(page: ReaderPage, extraPage: ReaderPage?): Pair<ReaderPage, ReaderPage?> = page to extraPage
 
     /**
@@ -109,27 +113,55 @@ class PagerPreparedCache(private val maxSize: Int = 3) {
      *
      * 现在两个入口都走 `PagerViewer.prepareShared()`：一个算、其他等结果。
      */
-    private val inFlight = HashMap<Pair<ReaderPage, ReaderPage?>, CompletableDeferred<PagerPreparedPage?>>()
+    private data class Pending(
+        val deferred: CompletableDeferred<PagerPreparedPage?>,
+        val generation: Int,
+    )
+
+    private val inFlight = HashMap<Pair<ReaderPage, ReaderPage?>, Pending>()
 
     /**
      * 登记「我在算这一页」。
      *
-     * @return 非 null = 别人已在算，调用方应 `await()` 它的结果而不是重算。
+     * @return 非 null = 同代际已有人算，调用方应 `await()` 它的结果而不是重算。
      */
     fun beginInFlight(
         key: Pair<ReaderPage, ReaderPage?>,
         mine: CompletableDeferred<PagerPreparedPage?>,
+        expectedGeneration: Int,
     ): CompletableDeferred<PagerPreparedPage?>? = synchronized(lock) {
         val existing = inFlight[key]
-        if (existing != null) return@synchronized existing
-        inFlight[key] = mine
+        if (existing != null) {
+            if (existing.generation == expectedGeneration) {
+                return@synchronized existing.deferred
+            }
+            if (existing.generation > expectedGeneration) {
+                // 新代际已经在算：旧调用方不要顶替它，直接等新结果。
+                return@synchronized existing.deferred
+            }
+            // 旧代际的等待方不能在 clear() 后继续等一个不会写回的半成品。
+            existing.deferred.complete(null)
+        }
+        inFlight[key] = Pending(mine, expectedGeneration)
         null
     }
 
     /** 结束登记并把结果广播给所有等待者。**必须在 finally 里调用**（含取消与异常）。 */
-    fun endInFlight(key: Pair<ReaderPage, ReaderPage?>, result: PagerPreparedPage?) {
-        val pending = synchronized(lock) { inFlight.remove(key) }
-        pending?.complete(result)
+    fun endInFlight(
+        key: Pair<ReaderPage, ReaderPage?>,
+        mine: CompletableDeferred<PagerPreparedPage?>,
+        result: PagerPreparedPage?,
+    ) {
+        val pending = synchronized(lock) {
+            val current = inFlight[key]
+            if (current?.deferred === mine) {
+                inFlight.remove(key)
+                current
+            } else {
+                null
+            }
+        }
+        pending?.deferred?.complete(result)
     }
 
     fun get(key: Pair<ReaderPage, ReaderPage?>): PagerPreparedPage? = synchronized(lock) {
@@ -144,6 +176,18 @@ class PagerPreparedCache(private val maxSize: Int = 3) {
             return null
         }
         value
+    }
+
+    fun snapshotGeneration(): Int = synchronized(lock) { generation }
+
+    fun putIfCurrent(
+        key: Pair<ReaderPage, ReaderPage?>,
+        value: PagerPreparedPage,
+        expectedGeneration: Int,
+    ): Boolean = synchronized(lock) {
+        if (generation != expectedGeneration) return@synchronized false
+        put(key, value)
+        true
     }
 
     fun put(key: Pair<ReaderPage, ReaderPage?>, value: PagerPreparedPage) = synchronized(lock) {
@@ -172,7 +216,17 @@ class PagerPreparedCache(private val maxSize: Int = 3) {
      */
     fun remove(key: Pair<ReaderPage, ReaderPage?>) = synchronized(lock) { map.remove(key) }
 
-    fun clear() = synchronized(lock) { map.clear() }
+    fun clear() {
+        val pending = synchronized(lock) {
+            generation++
+            map.clear()
+            val values = inFlight.values.map { it.deferred }
+            inFlight.clear()
+            values
+        }
+        // 不再让等待方拿到「改设置之前开始算」的结果。
+        pending.forEach { it.complete(null) }
+    }
 }
 
 /**
@@ -213,7 +267,7 @@ object PagerPagePreparer {
         // ⚠️ 双页拆分 / 旋转合并**不走这条旁路**：那两步是在字节流上做的（`process()` 里
         // `dualPageRotateToFit` / `splitInHalf`，还带 `InsertPage` 的虚拟页插队），位图旁路绕过去
         // 后就等于「双页功能失效」——所以这两种设置开启时让给下面的字节路径。
-        val dualPageActive = viewer.config.dualPageSplit || viewer.config.dualPageRotateToFit ||
+        val dualPageActive = viewer.config.dualPageSplitActive || viewer.config.dualPageRotateToFit ||
             viewer.config.doublePages || extraPage != null
         if (!dualPageActive) {
             page.preRenderedBitmap?.let { provider ->
@@ -268,7 +322,7 @@ object PagerPagePreparer {
                 val isAnimated = ImageUtil.isAnimatedAndSupported(source1) ||
                     (source2 != null && ImageUtil.isAnimatedAndSupported(source2))
 
-                if (config.dualPageSplit) {
+                if (config.dualPageSplitActive) {
                     val itemSource = processPure(viewer, page, source1)
                         // C 方案：副作用分支（宽图分割需 onPageSplit 插 InsertPage）——
                         // 通用预处理照常缓存，布局处理留给 holder 补跑；增强预解码跳过
@@ -476,10 +530,14 @@ object PagerPagePreparer {
         // Komiho: E-Ink 灰阶化也要走预解码 —— 否则预热产出的位图与 holder 请求产出的
         // 不是同一张，首帧会先闪一下未灰阶化的图再跳一次。
         val einkGrayOn = Injekt.get<UiPreferences>().isEinkGrayscaleActive
-        if (isAnimated || (enhancementMode == 0 && !einkGrayOn)) return null
+        // Komiho: 12 以下的伽马走解码期 LUT，同样必须走这条链；否则预热出来的位图没套滤镜，
+        // 首帧会和 holder 自己解码的结果不一致（一页两张图）。
+        val gammaNeedsDecode = Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            Injekt.get<ReaderPreferences>().gammaValueOrNull() != null
+        if (isAnimated || (enhancementMode == 0 && !einkGrayOn && !gammaNeedsDecode)) return null
         // Komiho: 系统渲染兜底产出的位图无需再做增强（避免无谓 2x 放大）。
         // 灰阶化与增强是两件事，兜底页仍然要转灰阶。
-        if (skipEnhance && !einkGrayOn) return null
+        if (skipEnhance && !einkGrayOn && !gammaNeedsDecode) return null
         if (!isStandardImageStream(source)) return null
         val width = viewer.pager.width
         val height = viewer.pager.height

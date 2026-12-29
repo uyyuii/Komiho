@@ -257,6 +257,7 @@ object SettingsReaderScreen : SearchableSettings {
         val imageScaleType by imageScaleTypePref.collectAsState()
         val dualPageSplit by dualPageSplitPref.collectAsState()
         val rotateToFit by rotateToFitPref.collectAsState()
+        val panelReading by readerPreferences.panelReading.collectAsState()
         // Komiho: 翻书动画从属于「翻页动画」总开关，关掉总开关时一并置灰。
         val pageTransitions by readerPreferences.pageTransitionsPager.collectAsState()
 
@@ -358,6 +359,25 @@ object SettingsReaderScreen : SearchableSettings {
                     enabled = navMode != 5,
                 ),
                 Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.panelReading,
+                    title = stringResource(MR.strings.pref_panel_reading),
+                    subtitle = stringResource(MR.strings.pref_panel_reading_summary),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.panelPreview,
+                    title = stringResource(MR.strings.pref_panel_preview),
+                    subtitle = stringResource(MR.strings.pref_panel_preview_summary),
+                    enabled = panelReading,
+                ),
+                Preference.PreferenceItem.ListPreference(
+                    preference = readerPreferences.panelOrderingMode,
+                    entries = ReaderPreferences.PanelOrderingModes
+                        .mapIndexed { index, title -> index to stringResource(title) }
+                        .toMap(),
+                    title = stringResource(MR.strings.pref_panel_ordering),
+                    enabled = panelReading,
+                ),
+                Preference.PreferenceItem.SwitchPreference(
                     preference = dualPageSplitPref,
                     title = stringResource(MR.strings.pref_dual_page_split),
                     onValueChanged = {
@@ -439,6 +459,11 @@ object SettingsReaderScreen : SearchableSettings {
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.webtoon_viewer),
             preferenceItems = listOfNotNull(
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.webtoonPanelReading,
+                    title = stringResource(MR.strings.pref_webtoon_panel_reading),
+                    subtitle = stringResource(MR.strings.pref_webtoon_panel_reading_summary),
+                ),
                 Preference.PreferenceItem.ListPreference(
                     preference = navModePref,
                     entries = ReaderPreferences.TapZones

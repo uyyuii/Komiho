@@ -58,6 +58,34 @@ class WebtoonPageHolder(
     viewer: WebtoonViewer,
 ) : WebtoonBaseHolder(frame, viewer) {
 
+    /** 当前 holder 已超分/已显示的最终位图；未就绪时返回 null。 */
+    fun displayedBitmap(): android.graphics.Bitmap? = frame.displayedBitmap()
+
+    private var panelNeedsRefresh = false
+
+    /** 进入分镜模式：取消 holder 正在进行的解码/增强请求，避免和分镜抢占 NPU。 */
+    fun suspendForPanelMode() {
+        if (frame.cancelPendingCoilRequest()) {
+            panelNeedsRefresh = true
+        }
+    }
+
+    fun boundPage(): ReaderPage? = page
+
+    /** 退出分镜模式：只在确实需要时重置渲染守卫并重新走正常渲染流程（可复用分镜缓存的增强图）。 */
+    fun refreshAfterPanelMode(force: Boolean = false) {
+        val shouldRefresh = force || panelNeedsRefresh
+        panelNeedsRefresh = false
+        if (!shouldRefresh) return
+        if (page == null) return
+        loadJob?.cancel()
+        renderedPage = null
+        renderedEnhancementMode = -1
+        renderedEnhancementKey = ""
+        frame.cancelPendingCoilRequest()
+        loadJob = scope.launch { loadPageAndProcessStatus() }
+    }
+
     /**
      * Loading progress bar to indicate the current progress.
      */
@@ -114,6 +142,16 @@ class WebtoonPageHolder(
 
         frame.onImageLoaded = {
             onImageDecoded()
+            run {
+                val lp = frame.layoutParams as? android.view.ViewGroup.MarginLayoutParams
+                eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                    "WebtoonLayout",
+                    "imageLoaded page=${page?.index ?: -1} side=${viewer.config.sidePadding} " +
+                        "frameW=${frame.width} frameH=${frame.height} " +
+                        "lp=${frame.layoutParams?.javaClass?.simpleName} lpW=${lp?.width} lpH=${lp?.height} " +
+                        "ms=${lp?.marginStart} me=${lp?.marginEnd}",
+                )
+            }
             // MihonSY: with "original resolution" the image is drawn at 1:1 pixels, but the
             // view still measures its height at fit-width ratio (imageWidth * screenWidth),
             // which is taller than the 1:1 image and leaves a large black gap below each
@@ -128,6 +166,17 @@ class WebtoonPageHolder(
         }
         frame.onImageLoadError = { error -> setError(error) }
         frame.onScaleChanged = { viewer.activity.hideMenu() }
+        frame.onEnhanceStatusChanged = { status ->
+            if (!viewer.isPanelModeActive && viewer.currentPage === page) {
+                viewer.activity.viewModel.setEnhanceStatus(status)
+            }
+        }
+    }
+
+    fun notifyEnhanceStatus() {
+        if (!viewer.isPanelModeActive && viewer.currentPage === page) {
+            frame.notifyEnhanceStatus()
+        }
     }
 
     /**
@@ -147,15 +196,23 @@ class WebtoonPageHolder(
     }
 
     private fun refreshLayoutParams() {
+        val margin = (Resources.getSystem().displayMetrics.widthPixels * (viewer.config.sidePadding / 100f)).toInt()
         frame.layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             if (!viewer.isContinuous) {
                 bottomMargin = 15.dpToPx
             }
 
-            val margin = Resources.getSystem().displayMetrics.widthPixels * (viewer.config.sidePadding / 100f)
-            marginEnd = margin.toInt()
-            marginStart = margin.toInt()
+            marginEnd = margin
+            marginStart = margin
         }
+        val lp = frame.layoutParams as? android.view.ViewGroup.MarginLayoutParams
+        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+            "WebtoonLayout",
+            "refreshLayout page=${page?.index ?: -1} side=${viewer.config.sidePadding} margin=$margin " +
+                "frameW=${frame.width} frameH=${frame.height} " +
+                "lp=${frame.layoutParams?.javaClass?.simpleName} lpW=${lp?.width} lpH=${lp?.height} " +
+                "ms=${lp?.marginStart} me=${lp?.marginEnd}",
+        )
     }
 
     /** 图片显示配置 —— 字节流与预渲染位图两条路径共用同一套。 */
@@ -195,6 +252,7 @@ class WebtoonPageHolder(
         renderedPage = null
         renderedEnhancementMode = -1
         renderedEnhancementKey = ""
+        panelNeedsRefresh = false
     }
 
     /**
@@ -260,6 +318,10 @@ class WebtoonPageHolder(
      */
     private suspend fun setImage() {
         val currentPage = page ?: return
+        if (viewer.isPanelModeActive) {
+            panelNeedsRefresh = true
+            return
+        }
         val preferences = Injekt.get<ReaderPreferences>()
         val enhancementMode = preferences.enhancementMode.get()
         val enhancementKey = preferences.enhancementCacheKey()
@@ -280,6 +342,34 @@ class WebtoonPageHolder(
 
         progressIndicator.setProgress(0)
 
+        // 分镜退出时交接的整页增强位图：直接显示，不再重复解码/增强。
+        viewer.takePanelEnhancedBitmap(currentPage)?.takeIf { !it.isRecycled }?.let { bitmap ->
+            withUIContext {
+                frame.pageIndex = currentPage.index
+                frame.pageBackground = null
+                frame.setImage(BitmapDrawable(frame.resources, bitmap), imageConfig())
+                frame.setKnownEnhanceStatus(viewer.panelEnhanceStatusForPage(currentPage.index))
+                if (bitmap.width > 0) {
+                    val viewWidth = frame.width.takeIf { it > 0 }
+                        ?: frame.context.resources.displayMetrics.widthPixels
+                    frame.layoutParams?.let { lp ->
+                        lp.height = (bitmap.height * viewWidth / bitmap.width.toFloat()).toInt()
+                        frame.requestLayout()
+                    }
+                }
+                removeErrorLayout()
+            }
+            renderedPage = currentPage
+            renderedEnhancementMode = enhancementMode
+            renderedEnhancementKey = enhancementKey
+            eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                KOMIHA_WEBTOON_TAG,
+                "render page=${currentPage.index} source=panel-cache " +
+                    "id=${System.identityHashCode(this)}",
+            )
+            return
+        }
+
         // Komiho (2026-11-05): PDF 渲染兜底页直接给位图 —— 与分页模式同一条旁路，
         // 省掉「栅格化 → 编码成 WebP/JPEG → 再解码」的往返（编码 250–470ms/页 + 解码 ~40ms）。
         // 返回 null（渲染失败 / 超预算）时继续走下面的字节路径。
@@ -298,6 +388,10 @@ class WebtoonPageHolder(
                         )
                     }
                 }.getOrNull()?.bitmap ?: raw
+                if (viewer.isPanelModeActive) {
+                    panelNeedsRefresh = true
+                    return
+                }
                 withUIContext {
                     frame.pageIndex = currentPage.index
                     frame.pageBackground = null
@@ -323,6 +417,10 @@ class WebtoonPageHolder(
                 val source = streamFn().use { process(Buffer().readFrom(it)) }
                 val isAnimated = ImageUtil.isAnimatedAndSupported(source)
                 Pair(source, isAnimated)
+            }
+            if (viewer.isPanelModeActive) {
+                panelNeedsRefresh = true
+                return
             }
             withUIContext {
                 // Komiho 诊断：条漫页号（条漫不走 PagerPreparedCache，来源只会是 holder）。

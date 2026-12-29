@@ -3,6 +3,7 @@
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.view.LayoutInflater
 import androidx.core.view.isVisible
 import eu.kanade.presentation.util.formattedMessage
@@ -12,6 +13,9 @@ import eu.kanade.tachiyomi.databinding.ReaderErrorBinding
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
+import eu.kanade.tachiyomi.ui.reader.panel.PanelCardImageLoader
+import eu.kanade.tachiyomi.ui.reader.panel.PanelPage
+import eu.kanade.tachiyomi.ui.reader.panel.PanelRepository
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
@@ -21,6 +25,7 @@ import eu.kanade.tachiyomi.util.EnhanceTimings
 import eu.kanade.tachiyomi.widget.ViewPagerAdapter
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
@@ -148,7 +153,56 @@ class PagerPageHolder(
 
     private val pendingReEnhance = Runnable { maybeReEnhance("late") }
 
+    // Komiho: 分镜阅读（测试）状态。slot 0 = 整页入场，1..n = 分镜，n+1 = 整页出场。
+    private var lastPrepared: PagerPreparedPage? = null
+    private var lastPreparedPair: Pair<ReaderPage, ReaderPage?>? = null
+    private var lastPreparedPairComplete = false
+    private var panelPage: PanelPage? = null
+    private var panelSlot = 0
+    /** 按 × 退出卡片时记住的分镜位置；再次进入分镜从此处继续，不回到第 1 格。 */
+    private var panelResumeSlot = 0
+    private var panelJob: Job? = null
+    private var pendingPanelFocus = false
+    private var panelRetryCount = 0
+    private var pageSelectedOnce = false
+    private var pendingInitialFullPage = false
+    private val pendingPanelRetry = Runnable { ensurePanelDetection() }
+    private var panelCardBitmap: Bitmap? = null
+    private var panelCardBitmapOwned = false
+    private var panelCardJob: Job? = null
+    private var lastPanelKey: PanelRepository.Key? = null
+
     init {
+        onPanelCardExit = { exitPanelCard() }
+        onPanelCardSwipe = { dx ->
+            if (viewer.isCurrentItem(item)) {
+                viewer.handlePanelCardSwipe(dx)
+            }
+        }
+        panelCardBackgroundColor = {
+            val theme = Injekt.get<ReaderPreferences>().readerTheme.get()
+            // 纸化档位先铺白，随后 ReaderPageImageView.dispatchDraw 的 PaperPageTexture
+            // 会把纸纹乘上去（均值=纸色），与阅读器纸纹衬底一致；直接铺纸色会被二次压暗。
+            if (ReaderPreferences.ReaderTheme.paperStyleOf(theme) != null) {
+                Color.WHITE
+            } else {
+                viewer.config.pageCanvasColor
+            }
+        }
+        onPanelCardProgressChanged = { current, total ->
+            // 离屏 holder detach/hide 不能把当前可见页的分镜进度清掉。
+            if (total > 0 || viewer.isCurrentItem(item)) {
+                viewer.activity.viewModel.setPanelProgress(current, total)
+            }
+            if (viewer.isCurrentItem(item)) {
+                viewer.activity.viewModel.setPanelModeActive(current in 1..total)
+            }
+        }
+        onEnhanceStatusChanged = { status ->
+            if (viewer.isCurrentItem(item)) {
+                viewer.activity.viewModel.setEnhanceStatus(status)
+            }
+        }
         // Komiho 诊断：记录 holder 实例身份 —— 用于判断「同一页被增强两次」是
         // 两个 holder 实例各算一次，还是同一个 holder 被调了两次 setImage。
         eu.kanade.tachiyomi.diagnostic.DiagLog.d(
@@ -243,8 +297,327 @@ class PagerPageHolder(
      * 若当前屏上图是被抢占打断的未增强图，补算一次（issue：快速翻页后停在此页停在原图）。
      */
     override fun onPageSelected(forward: Boolean) {
+        // 先更新 Config 快照，再让 super 走 landscapeZoom，避免刚打开分镜时又被自动放大。
+        setPanelReadingEnabled(viewer.config.panelReading && viewer.supportsPanelReading)
         super.onPageSelected(forward)
+        val wasFocused = panelSlot != 0 || pendingPanelFocus
+        val firstSelection = !pageSelectedOnce
+        pageSelectedOnce = true
+        panelSlot = 0
+        panelResumeSlot = 0
+        panelPage = null
+        hidePanelSelection()
+        clearPanelCardBitmap()
+        pendingPanelFocus = false
+        panelRetryCount = 0
+        if (viewer.config.panelReading && viewer.supportsPanelReading) {
+            // 首次进入这页要覆盖 zoomStartPosition（左/右起始缩放），保证分镜从整页开始。
+            if (wasFocused || firstSelection) {
+                pendingInitialFullPage = !showFullPage(1L)
+            }
+            ensurePanelDetection()
+        }
+        notifyEnhanceStatus()
         maybeReEnhance("settle")
+    }
+
+    /**
+     * Komiho: 分镜推进/后退。返回 false 表示“这一页已经没有格了”，调用方继续走
+     * 原有的平移优先/翻页逻辑。
+     */
+    fun stepPanel(forward: Boolean): Boolean {
+        if (!viewer.config.panelReading || !viewer.supportsPanelReading) return false
+        val result = panelPage ?: return false
+        if (!result.isUsable) return false
+
+        // 最后一格继续向前直接交给 Pager 翻下一页，不再插入“出场整页”这一拍。
+        val lastSlot = result.panels.size
+        panelSlot = panelSlot.coerceIn(0, lastSlot)
+
+        // 从“×”退出后的整页重新进入分镜：回到退出时所在的分镜；
+        // 继续翻进入下一格，后退进入上一格（第 1 格后退仍交给 Pager 翻上一页）。
+        if (panelSlot == 0 && panelResumeSlot in 1..lastSlot) {
+            val resume = panelResumeSlot
+            panelResumeSlot = 0
+            val target = if (forward) resume else resume - 1
+            if (target >= 1) {
+                panelSlot = target
+                applyPanelSlot()
+                eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                    "KomihoPanel",
+                    "resume page=${page.index} forward=$forward slot=$panelSlot/${result.panels.size}",
+                )
+                return true
+            }
+            return false
+        }
+
+        val nextSlot = if (forward) panelSlot + 1 else panelSlot - 1
+        if (nextSlot < 0 || nextSlot > lastSlot) return false
+
+        panelSlot = nextSlot
+        applyPanelSlot()
+        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+            "KomihoPanel",
+            "step page=${page.index} forward=$forward slot=$panelSlot/${result.panels.size}",
+        )
+        return true
+    }
+
+    fun ensurePanelDetection() {
+        // clear()/detach 之后旧的 postDelayed 可能晚于 removeCallbacks 执行。
+        if (!isAttachedToWindow) return
+        val prepared = lastPrepared ?: return
+        if (lastPreparedPair != (page to extraPage)) return
+        startPanelDetection(prepared)
+    }
+
+    /**
+     * 本页检测仍在跑时，第一次点击应当被吞掉，避免用户刚翻到页就被带去下一页。
+     */
+    fun isPanelDetectionPending(): Boolean {
+        return viewer.config.panelReading &&
+            viewer.supportsPanelReading &&
+            panelPage == null &&
+            panelJob?.isActive == true
+    }
+
+    fun disablePanelMode() {
+        panelJob?.cancel()
+        panelJob = null
+        panelPage = null
+        hidePanelSelection()
+        clearPanelCardBitmap()
+        val wasFocused = panelSlot != 0 || pendingPanelFocus
+        panelSlot = 0
+        panelResumeSlot = 0
+        pendingPanelFocus = false
+        panelRetryCount = 0
+        // 只在确实进入过分镜时才回整页；用户单纯关开关时不要打断他自己的缩放/平移。
+        if (wasFocused) showFullPage()
+    }
+
+    private fun startPanelDetection(prepared: PagerPreparedPage) {
+        lastPrepared = prepared
+        lastPreparedPair = page to extraPage
+        if (!viewer.config.panelReading || !viewer.supportsPanelReading) return
+        if (prepared.isAnimated) return
+        if (!viewer.isCurrentItem(item)) return
+
+        // 先取消上一轮（可能是旧裁边/双页几何）的检测，避免它晚到后覆盖当前结果。
+        panelJob?.cancel()
+        val key = viewer.panelKey(
+            page = page,
+            extraPage = extraPage,
+            // 只有第二页没有流时才确定是单页；超时但第二页有流时可能已经合成跨页，
+            // 此时宁可让 spread 路径在“跨中缝/半页”时退整页，也不要用单页坐标套跨页图。
+            forceSingle = !lastPreparedPairComplete && extraPage?.stream == null,
+        )
+        lastPanelKey = key
+        viewer.panelRepository.cached(key)?.let {
+            panelPage = it
+            handlePanelPageReady(it)
+            return
+        }
+
+        // 新几何的检测开始前先丢掉旧结果，避免用户点到上一套坐标的格子。
+        panelPage = null
+        panelSlot = 0
+        panelResumeSlot = 0
+        clearPanelCardBitmap()
+        pendingPanelFocus = false
+        panelJob = viewer.scope.launch {
+            val result = try {
+                viewer.panelRepository.request(
+                    key = key,
+                    prepared = prepared,
+                    cropBorders = viewer.config.imageCropBorders,
+                    cropBordersAggressive = viewer.config.imageCropBordersAggressive,
+                    visible = true,
+                ).await()
+            } catch (error: CancellationException) {
+                // 自己这个 panelJob 被新的检测/离开页面取消：正常终止。
+                if (coroutineContext[Job]?.isActive != true) throw error
+                // 仓库限流取消了这次请求：当前页重试一次，别让分镜静默失效。
+                eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                    "KomihoPanel",
+                    "page=${page.index} detection canceled by repository; retry=$panelRetryCount",
+                )
+                withUIContext {
+                    if (panelRetryCount < 1 &&
+                        viewer.isCurrentItem(item) &&
+                        viewer.config.panelReading
+                    ) {
+                        panelRetryCount++
+                        postDelayed(pendingPanelRetry, 120L)
+                    }
+                }
+                return@launch
+            } catch (error: Throwable) {
+                eu.kanade.tachiyomi.diagnostic.DiagLog.e(
+                    "KomihoPanel",
+                    "page=${page.index} detection failed",
+                    error,
+                )
+                return@launch
+            }
+            panelRetryCount = 0
+            withUIContext {
+                if (viewer.isCurrentItem(item) && viewer.config.panelReading) {
+                    panelPage = result
+                    handlePanelPageReady(result)
+                    eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                        "KomihoPanel",
+                        "page=${page.index} ready=${result.isUsable} " +
+                            "panels=${result.panels.size} slot=$panelSlot",
+                    )
+                }
+            }
+        }
+    }
+
+    /** 检测结果就绪后决定：留在整页预览，还是关闭预览后直接进入分镜。 */
+    private fun handlePanelPageReady(result: PanelPage) {
+        if (!result.isUsable) {
+            panelSlot = 0
+            panelResumeSlot = 0
+        }
+        when {
+            panelSlot > 0 -> applyPanelSlot()
+            result.isUsable && !viewer.config.panelPreview -> enterPanelFromPreview()
+            else -> showPanelSelectionIfNeeded()
+        }
+    }
+
+    private fun enterPanelFromPreview(): Boolean {
+        val result = panelPage ?: return false
+        if (!result.isUsable || result.panels.isEmpty()) return false
+        val target = panelResumeSlot.takeIf { it in 1..result.panels.size } ?: 1
+        panelResumeSlot = 0
+        panelSlot = target
+        applyPanelSlot()
+        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+            "KomihoPanel",
+            "enter page=${page.index} slot=$panelSlot/${result.panels.size} preview=${viewer.config.panelPreview}",
+        )
+        return true
+    }
+
+    /** 快速设置里切换“新页分镜预览”时立即作用于当前页。 */
+    fun onPanelPreviewChanged(enabled: Boolean) {
+        if (!viewer.config.panelReading || !viewer.supportsPanelReading) return
+        if (!enabled) {
+            hidePanelSelection()
+            if (panelSlot == 0) enterPanelFromPreview()
+        } else if (panelSlot == 0) {
+            showPanelSelectionIfNeeded()
+        }
+    }
+
+    /** 分镜卡片“整页”按钮：退出卡片，回到整页预览并重新显示分镜框。 */
+    private fun exitPanelCard() {
+        if (panelSlot == 0) return
+        viewer.suppressPanelCardExitTap()
+        val lastSlot = panelPage?.panels?.size ?: 0
+        panelResumeSlot = panelSlot.coerceIn(1, lastSlot.coerceAtLeast(1))
+        pendingPanelFocus = false
+        panelSlot = 0
+        applyPanelSlot()
+    }
+
+    private fun applyPanelSlot() {
+        val result = panelPage ?: return
+        if (panelSlot == 0 || panelSlot > result.panels.size) {
+            pendingPanelFocus = false
+            hidePanelCard()
+            showFullPage()
+            showPanelSelectionIfNeeded()
+            return
+        }
+
+        hidePanelSelection()
+        // B 方案：底图整页保持静止，不再移动 SSIV 视口；只更新浮层卡片。
+        showPanelCardIfNeeded()
+    }
+
+    /** B 方案：整页入场显示静态框；进入分镜后显示卡片浮层。 */
+    private fun showPanelSelectionIfNeeded() {
+        if (!viewer.config.panelReading || !viewer.supportsPanelReading) {
+            hidePanelSelection()
+            return
+        }
+        val result = panelPage
+        if (result == null || !result.isUsable || panelSlot != 0) {
+            hidePanelSelection()
+            return
+        }
+        showPanelSelection(result.panels)
+    }
+
+    private fun showPanelCardIfNeeded() {
+        val result = panelPage ?: return
+        if (panelSlot !in 1..result.panels.size) {
+            hidePanelCard()
+            return
+        }
+        val panel = result.panels[panelSlot - 1]
+        showPanelCard(
+            bitmap = panelCardBitmap?.takeIf { !it.isRecycled },
+            panel = panel,
+            index = panelSlot,
+            total = result.panels.size,
+            doubleTapZoom = viewer.config.pagedDoubleTapZoom,
+        )
+        ensurePanelCardBitmap()
+    }
+
+    private fun ensurePanelCardBitmap() {
+        val prepared = lastPrepared ?: return
+        if (panelSlot <= 0) return
+        if (panelCardBitmap?.isRecycled == false) return
+        if (panelCardJob?.isActive == true) return
+        panelCardJob = viewer.scope.launch {
+            val loaded = withIOContext {
+                val sharedBitmap = lastPanelKey?.let { viewer.panelRepository.takePreviewBitmap(it) }
+                PanelCardImageLoader.load(
+                    prepared = prepared,
+                    cropBorders = viewer.config.imageCropBorders,
+                    cropBordersAggressive = viewer.config.imageCropBordersAggressive,
+                    sharedBitmap = sharedBitmap,
+                )
+            }
+            if (loaded == null) return@launch
+            var adopted = false
+            try {
+                withUIContext {
+                    if (!isAttachedToWindow ||
+                        !viewer.config.panelReading ||
+                        panelSlot <= 0 ||
+                        lastPrepared !== prepared
+                    ) {
+                        return@withUIContext
+                    }
+                    val old = panelCardBitmap
+                    val oldOwned = panelCardBitmapOwned
+                    panelCardBitmap = loaded.bitmap
+                    panelCardBitmapOwned = loaded.owned
+                    adopted = true
+                    if (oldOwned) old?.recycle()
+                    showPanelCardIfNeeded()
+                }
+            } finally {
+                if (!adopted && loaded.owned) loaded.bitmap.recycle()
+            }
+        }
+    }
+
+    private fun clearPanelCardBitmap() {
+        // 不取消正在解码的任务：它完成后会因 lastPrepared/panelSlot 不匹配自行回收位图。
+        panelCardJob = null
+        if (panelCardBitmapOwned) panelCardBitmap?.recycle()
+        panelCardBitmap = null
+        panelCardBitmapOwned = false
+        hidePanelCard()
     }
 
     /**
@@ -262,8 +635,12 @@ class PagerPageHolder(
         loadJob = null
         extraLoadJob?.cancel()
         extraLoadJob = null
+        panelJob?.cancel()
+        panelJob = null
+        clearPanelCardBitmap()
         // Komiho (2026-10-13): 离屏即取消待执行的补算——补算只为「停下来的那一页」服务。
         removeCallbacks(pendingReEnhance)
+        removeCallbacks(pendingPanelRetry)
     }
 
     private fun initProgressIndicator() {
@@ -364,9 +741,11 @@ class PagerPageHolder(
                 return@withLock
             }
 
-            // 双页：先等第二页也进入终态，否则会拿「只有一半」的输入去合并，并把那个结果
-            // 当成这一对页的结果缓存下来（配合上面的「只渲染一次」会把半页固化）。
-            awaitPairSettled()
+            // 双页：先等第二页也进入终态，否则会拿「只有一半」的输入去合并。
+            // 超时只允许临时显示半页，不能写缓存、不能记 renderedKey，否则第二页到位后
+            // 会被 already-rendered 守卫挡掉，半页永久固化。
+            val pairSettled = awaitPairSettled() &&
+                (extraPage == null || extraPage?.stream != null)
 
             // Komiho P3：可见页优先 —— 若上一份流水线是别的页（可能还在 GPU 上跑），把它打断，
             // 把引擎让给当前页（详见 PagerViewer.onPrepareStart）。
@@ -386,6 +765,7 @@ class PagerPageHolder(
             // 4) 补跑失败才回退完整旧管线 prepareLegacy（从流重新读取）。
             // Komiho 诊断：把页号写到 view 上（供增强日志区分为第几页），并记下是否命中预载结果。
             pageIndex = page.index
+            val prepareGeneration = viewer.preparedCache.snapshotGeneration()
             var prepared = viewer.preparedCache.get(key)
             val prewarmHit = prepared != null
             if (prepared == null) {
@@ -396,6 +776,7 @@ class PagerPageHolder(
                     page = page,
                     extraPage = extraPage,
                     viewHeight = if (height > 0) height else viewer.pager.height,
+                    cacheResult = pairSettled,
                 )
             }
             if (prepared != null && !prepared.layoutApplied) {
@@ -413,7 +794,21 @@ class PagerPageHolder(
                 }
             }
             val result = prepared ?: return@withLock
-            viewer.preparedCache.put(key, result)
+            if (pairSettled) {
+                viewer.preparedCache.putIfCurrent(key, result, prepareGeneration)
+            } else {
+                eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                    KOMIHA_PREFETCH_TAG,
+                    "page=${page.index} pair not settled; show single page without caching",
+                )
+            }
+            // 先记结果再显示：bitmap 路径的 SSIV 可能在 setImage 内同步回调 onImageLoaded，
+            // 那时必须已经能拿到 prepared。
+            // pair 是否完整只影响缓存/坐标语义，不能阻止本页做“单页或整页”兜底检测；
+            // 否则第二页 Error 时这一页整个 holder 生命周期都不会再尝试分镜。
+            lastPrepared = result
+            lastPreparedPair = page to extraPage
+            lastPreparedPairComplete = pairSettled
 
             withUIContext {
                 val bitmap = result.decodedBitmap
@@ -482,10 +877,12 @@ class PagerPageHolder(
             }
 
             // 真的把图交出去之后才记「这一对页已渲染」；上面的 setError 分支是非局部 return，
-            // 不会走到这里 ⇒ 失败后仍可重来。
-            renderedKey = key
-            renderedEnhancementMode = enhancementMode
-            renderedEnhancementKey = enhancementKey
+            // 不会走到这里 ⇒ 失败后仍可重来。半页结果不记，第二页 Ready 时会再渲染一次。
+            if (pairSettled) {
+                renderedKey = key
+                renderedEnhancementMode = enhancementMode
+                renderedEnhancementKey = enhancementKey
+            }
         }
     }
 
@@ -493,8 +890,8 @@ class PagerPageHolder(
      * 双页：等「第二页」也进入终态（Ready / Error）再开始合并。
      * 超时（[PAIR_SETTLE_TIMEOUT_MS]）就照常继续 —— 宁可先出半页，也不要把整页卡住不显示。
      */
-    private suspend fun awaitPairSettled() {
-        val second = extraPage ?: return
+    private suspend fun awaitPairSettled(): Boolean {
+        val second = extraPage ?: return true
         val settled = withTimeoutOrNull(PAIR_SETTLE_TIMEOUT_MS) {
             page.statusFlow.first { it.isSettled() }
             second.statusFlow.first { it.isSettled() }
@@ -503,15 +900,21 @@ class PagerPageHolder(
         if (settled == null) {
             eu.kanade.tachiyomi.diagnostic.DiagLog.w(
                 KOMIHA_PREFETCH_TAG,
-                "page=${page.index} pair settle timeout extra=${second.index}; 按现状继续",
+                "page=${page.index} pair settle timeout extra=${second.index}; 临时显示单页，不缓存",
             )
+            return false
         }
+        if (page.status is Page.State.Error || second.status is Page.State.Error) {
+            return false
+        }
+        return true
     }
 
     private fun viewerImageConfig() = Config(
         zoomDuration = viewer.config.doubleTapAnimDuration,
         minimumScaleType = viewer.config.imageScaleType,
         cropBorders = viewer.config.imageCropBorders,
+        panelReading = viewer.config.panelReading && viewer.supportsPanelReading,
         cropBordersAggressive = viewer.config.imageCropBordersAggressive,
         zoomStartPosition = viewer.config.imageZoomType,
         landscapeZoom = viewer.config.landscapeZoom,
@@ -844,9 +1247,36 @@ class PagerPageHolder(
     override fun onImageLoaded() {
         super.onImageLoaded()
         progressIndicator?.hide()
+        if (pendingInitialFullPage) {
+            val shouldShow = viewer.config.panelReading && viewer.supportsPanelReading && panelSlot == 0
+            pendingInitialFullPage = shouldShow && !showFullPage(1L)
+        }
+        if (pendingPanelFocus) {
+            // 不要先清标记：apply 失败时还要靠 onSizeChanged/下一次布局再试。
+            applyPanelSlot()
+        }
+        // Komiho: 图片 ready 后再检测，确保不再和显示线程并发读取同一份 source。
+        ensurePanelDetection()
+        refreshPanelSelectionBounds()
         // MihonSY: page image is Ready — let the auto-webtoon check run immediately
         // (its own guards make it a cheap no-op once done/decided).
         viewer.activity.onPageLoaded(page)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0 || h <= 0) return
+        // 图片先 ready、视图后测量时，这两个 pending 需要在这里补一次。
+        if (pendingInitialFullPage) {
+            val shouldShow = viewer.config.panelReading &&
+                viewer.supportsPanelReading &&
+                panelSlot == 0
+            pendingInitialFullPage = shouldShow && !showFullPage(1L)
+        }
+        if (pendingPanelFocus) {
+            applyPanelSlot()
+        }
+        refreshPanelSelectionBounds()
     }
 
     /**
@@ -862,6 +1292,7 @@ class PagerPageHolder(
      */
     override fun onScaleChanged(newScale: Float) {
         super.onScaleChanged(newScale)
+        refreshPanelSelectionBounds()
         viewer.activity.hideMenu()
     }
 

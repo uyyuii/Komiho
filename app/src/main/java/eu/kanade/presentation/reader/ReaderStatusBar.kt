@@ -51,6 +51,9 @@ internal fun ReaderStatusBar(
     currentPage: Int,
     totalPages: Int,
     items: List<StatusItem>,
+    panelCurrent: Int = 0,
+    panelTotal: Int = 0,
+    enhanceStatus: String? = null,
     atTop: Boolean,
     timeAlignment: ReaderPreferences.StatusBarAlignment,
     batteryAlignment: ReaderPreferences.StatusBarAlignment,
@@ -101,8 +104,13 @@ internal fun ReaderStatusBar(
         }
     }
 
+    val inPanel = panelCurrent > 0 && panelTotal > 0
     val pageText = if (StatusItem.PAGE_NUMBER in items && currentPage > 0 && totalPages > 0) {
-        "$currentPage / $totalPages"
+        if (inPanel) {
+            "$panelCurrent/$panelTotal [${currentPage}]"
+        } else {
+            "$currentPage / $totalPages"
+        }
     } else {
         ""
     }
@@ -113,6 +121,7 @@ internal fun ReaderStatusBar(
             StatusItem.PAGE_NUMBER -> pageText
             StatusItem.BATTERY -> batteryText
             StatusItem.CLOCK -> timeText
+            StatusItem.ENHANCE_STATUS -> enhanceStatus.orEmpty()
         }
     }
     val alignmentOf: (StatusItem) -> ReaderPreferences.StatusBarAlignment = { item ->
@@ -120,6 +129,7 @@ internal fun ReaderStatusBar(
             StatusItem.PAGE_NUMBER -> pageAlignment
             StatusItem.BATTERY -> batteryAlignment
             StatusItem.CLOCK -> timeAlignment
+            StatusItem.ENHANCE_STATUS -> pageAlignment
         }
     }
 

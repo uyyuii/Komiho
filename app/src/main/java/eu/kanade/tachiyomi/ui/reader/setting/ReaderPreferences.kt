@@ -200,8 +200,50 @@ class ReaderPreferences(
 
     val navigateToPan: Preference<Boolean> = preferenceStore.getBoolean("navigate_pan", true)
 
-    val landscapeZoom: Preference<Boolean> = preferenceStore.getBoolean("landscape_zoom", true)
+    /**
+     * Komiho: 分镜阅读（测试）。
+     *
+     * 只对左右翻页的 Paged 阅读器生效。开启后点击优先逐格推进，检测失败/不可靠则静默退回
+     * 整页阅读；绝不因为检测失败挡住翻页。
+     */
+    val panelReading: Preference<Boolean> = preferenceStore.getBoolean(
+        "pref_panel_reading_test",
+        false,
+    )
 
+    /** Komiho: 条漫分镜阅读（独立于页漫分镜开关）：按白色间隔切分条漫，逐格阅读。 */
+    val webtoonPanelReading: Preference<Boolean> = preferenceStore.getBoolean(
+        "pref_webtoon_panel_reading_test",
+        false,
+    )
+
+    /** Komiho: 条漫分镜阅读的独立动画样式（0=关闭 / 1=平移 / 2=覆盖 / 3=缓出）。 */
+    val webtoonPanelAnimation: Preference<Int> = preferenceStore.getInt(
+        "pref_webtoon_panel_animation",
+        WEBTOON_PANEL_ANIMATION_SLIDE,
+    )
+
+    /** Komiho: 分镜排列策略（0 = 自动 / 1 = 普通页漫逐行 / 2 = 四格竖列）。 */
+    val panelOrderingMode: Preference<Int> = preferenceStore.getInt(
+        "pref_panel_ordering_mode",
+        0,
+    )
+
+    /** Komiho: 新页分镜预览。开启时进入新页先显示整页分镜框，关闭后直接进入第一个分镜。 */
+    val panelPreview: Preference<Boolean> = preferenceStore.getBoolean(
+        "pref_panel_preview",
+        true,
+    )
+
+    /**
+     * Komiho: 「自动放大跨页扫描」。
+     *
+     * 默认关闭（2026-12-01）。跨页扫描只能靠宽高比猜：A4 横单页（1.414）与 A4 双页（1.414）、
+     * 3:2 横单页（1.5）与 3:4 双页（1.5）比例完全相同，阈值无法区分，边界附近会把单页横图
+     * 二次放大并裁边（"适应屏幕"先完整显示、500ms 后又放大）。功能保留，需要的用户可手动开启；
+     * 手动「适应宽度/适应高度」与双击放大始终可用。
+     */
+    val landscapeZoom: Preference<Boolean> = preferenceStore.getBoolean("landscape_zoom", false)
     val cropBordersWebtoon: Preference<Boolean> = preferenceStore.getBoolean("crop_borders_webtoon", false)
 
     /**
@@ -279,6 +321,37 @@ class ReaderPreferences(
     val grayscale: Preference<Boolean> = preferenceStore.getBoolean("pref_grayscale", false)
 
     val invertedColors: Preference<Boolean> = preferenceStore.getBoolean("pref_inverted_colors", false)
+
+    // SY --> Komiho: 图像调节（亮度 / 对比度 / 伽马）—— 与上面的「屏幕亮度」「色彩滤镜」并列的
+    // 三条独立滤镜。亮度/对比度走显示层 ColorMatrix（所有版本可用），伽马走 RuntimeShader
+    // （Android 12+），因此只有伽马在低版本置灰。
+    val brightnessFilter: Preference<Boolean> = preferenceStore.getBoolean("pref_brightness_filter", false)
+
+    /** 图像亮度，−100…100（0 = 不调整）。 */
+    val brightnessFilterValue: Preference<Int> = preferenceStore.getInt("brightness_filter_value", 0)
+
+    val contrastFilter: Preference<Boolean> = preferenceStore.getBoolean("pref_contrast_filter", false)
+
+    /** 图像对比度，−100…100（0 = 不调整，以 128 为轴）。 */
+    val contrastFilterValue: Preference<Int> = preferenceStore.getInt("contrast_filter_value", 0)
+
+    val gammaFilter: Preference<Boolean> = preferenceStore.getBoolean("pref_gamma_filter", false)
+
+    /** 伽马，40…250 = 0.40…2.50（100 = 1.00，即不调整）。 */
+    val gammaFilterValue: Preference<Int> = preferenceStore.getInt("gamma_filter_value", 100)
+
+    /**
+     * Komiho: 当前生效的伽马（未启用或中性返回 null）。
+     *
+     * 12+ 的显示层 shader 与 12 以下的解码期 LUT 都从这里取值 —— 「是否启用 / 是否中性」
+     * 只在这一处判断，避免两套路径各写一遍、日后改了这头忘了那头。
+     */
+    fun gammaValueOrNull(): Float? {
+        if (!gammaFilter.get()) return null
+        val raw = gammaFilterValue.get().coerceIn(40, 250)
+        return if (raw == 100) null else raw / 100f
+    }
+    // SY <--
 
     // endregion
 
@@ -508,6 +581,11 @@ class ReaderPreferences(
         append('|').append(if (einkPrefs.isEinkGrayscaleActive) 1 else 0)
         append('|').append(einkPrefs.einkGrayLevelsOrDefault())
         append('|').append(if (einkPrefs.einkKeepColorPages.get()) 1 else 0)
+        // Komiho: 12 以下的伽马走解码期 LUT，会改变像素 → 必须进指纹；
+        // 12+ 由显示层 shader 做，像素不变，不进指纹（否则改伽马会白扔已解码的页）。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            append('|').append(gammaValueOrNull() ?: 1f)
+        }
     }
     // MihonSY image enhancement <--
     // MihonSY <--
@@ -549,6 +627,28 @@ class ReaderPreferences(
     val cropBordersContinuousVertical: Preference<Boolean> = preferenceStore.getBoolean("crop_borders_continues_vertical", false)
 
     val readerBottomButtons: Preference<Set<String>> = preferenceStore.getStringSet("reader_bottom_buttons", ReaderBottomButton.BUTTONS_DEFAULTS)
+
+    private val panelReadingButtonAdded: Preference<Boolean> = preferenceStore.getBoolean("pref_panel_reading_button_added", false)
+    private val webtoonPanelReadingButtonAdded: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_webtoon_panel_reading_button_added", false)
+
+    init {
+        // 老版本已保存的自定义底部按钮集合不会自动包含新按钮；一次性补入，之后用户仍可自行关闭。
+        if (!panelReadingButtonAdded.get()) {
+            val current = readerBottomButtons.get()
+            if (ReaderBottomButton.PanelReadingPager.value !in current) {
+                readerBottomButtons.set(current + ReaderBottomButton.PanelReadingPager.value)
+            }
+            panelReadingButtonAdded.set(true)
+        }
+        if (!webtoonPanelReadingButtonAdded.get()) {
+            val current = readerBottomButtons.get()
+            if (ReaderBottomButton.PanelReadingWebtoon.value !in current) {
+                readerBottomButtons.set(current + ReaderBottomButton.PanelReadingWebtoon.value)
+            }
+            webtoonPanelReadingButtonAdded.set(true)
+        }
+    }
 
     val pageLayout: Preference<Int> = preferenceStore.getInt("page_layout", PagerConfig.PageLayout.AUTOMATIC)
 
@@ -597,6 +697,7 @@ class ReaderPreferences(
         PAGE_NUMBER(MR.strings.pref_status_item_page),
         BATTERY(MR.strings.pref_status_item_battery),
         CLOCK(MR.strings.pref_status_item_clock),
+        ENHANCE_STATUS(MR.strings.pref_status_item_enhance),
     }
 
     enum class TappingInvertMode(
@@ -763,6 +864,18 @@ class ReaderPreferences(
         val PageTransitionsV2Speeds = listOf(50, 100, 150, 200)
         const val PAGE_TRANSITIONS_V2_SPEED_DEFAULT = 100
 
+        // Komiho: 条漫分镜阅读独立动画（平移/覆盖沿用页漫横向，缓出纵向）。
+        const val WEBTOON_PANEL_ANIMATION_OFF = 0
+        const val WEBTOON_PANEL_ANIMATION_SLIDE = 1
+        const val WEBTOON_PANEL_ANIMATION_COVER = 2
+        const val WEBTOON_PANEL_ANIMATION_EASE_OUT = 3
+        val WebtoonPanelAnimationStyles = listOf(
+            MR.strings.pref_webtoon_panel_animation_off,
+            MR.strings.pref_webtoon_panel_animation_slide,
+            MR.strings.pref_webtoon_panel_animation_cover,
+            MR.strings.pref_webtoon_panel_animation_ease_out,
+        )
+
         // MihonSY image enhancement -->
         // index: 0 Off / 1 Anime4K (disabled) / 2 Lanczos3 / 3 Catmull-Rom / 4 Spline36 (disabled)
         //        / 5 AI upscale (Komiho: ncnn + Vulkan, fixed 2x model)
@@ -831,6 +944,12 @@ class ReaderPreferences(
             MR.strings.edge_nav,
             MR.strings.right_and_left_nav,
             MR.strings.disabled_nav,
+        )
+
+        val PanelOrderingModes = listOf(
+            MR.strings.panel_ordering_auto,
+            MR.strings.panel_ordering_row,
+            MR.strings.panel_ordering_column,
         )
 
         val ImageScaleType = listOf(

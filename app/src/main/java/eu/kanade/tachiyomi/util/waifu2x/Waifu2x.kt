@@ -7,6 +7,10 @@ import android.content.res.AssetManager
 import android.graphics.Bitmap
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
@@ -137,8 +141,27 @@ object Waifu2x {
      * under `cacheDir/qnn-contexts/` on upgrade; plugin models re-extract from their
      * owning APK on first use. (GPU model assets are unchanged, so this only costs one
      * harmless re-extraction pass.)
+     *
+     * 2026-12-20 v6: MediaTek LiteRT models were re-exported — FP16 weights folded to
+     * FLOAT32 constants (no DEQUANTIZE) and the rank-6 pixel-shuffle tail rewritten to a
+     * rank-4 chain, because MediaTek's NeuroPilot compiler rejects both. Bumping forces
+     * the stale extracted `.tflite` copies under `no_backup/mediatek-npu/<id>/` to be
+     * re-extracted from the updated plugin APK; without this bump the extracted file
+     * would keep the old model.
+     *
+     * 2026-12-24 v7: the v6 models compiled on device but produced wrong output (SPAN
+     * black, W2xEx nearest-neighbour only). The custom pixel-shuffle intermediates had
+     * been created without the TFLite `has_rank` flag and included a 65536-wide reshape;
+     * they are now rewritten with the standard rank-4 NCHW-style chain (all dims <= 512,
+     * `has_rank` set, unused DEQUANTIZE opcode removed). Bump again to drop the v6
+     * extracted copies already on devices.
+     *
+     * 2026-12-25 v8: the SPAN v7 model blocked for 85+s inside the NeuroPilot compiler on
+     * Dimensity 9300+ while W2xEx worked; the SPAN graph now matches the upstream verified
+     * op order (MINIMUM/RELU moved into the pixel-shuffle chain, identity MUL before them).
+     * Bump again so the v7 extracted SPAN file is replaced.
      */
-    private const val MODEL_CACHE_VERSION = "5"
+    private const val MODEL_CACHE_VERSION = "8"
 
     /**
      * Komiho: picks the context asset for [model] on a device whose on-chip HTP is [arch].
@@ -205,6 +228,21 @@ object Waifu2x {
     @Volatile
     private var activeModel: UpscaleModelSpec? = null
 
+    /**
+     * Komiho (2026-12-25): one SPAN compilation blocked for 85+s on a real device. MediaTek's
+     * official docs note that `-O 3` enables optimisations that take longer to compile, and
+     * LiteRT 2.3.0's JIT hardcodes `--opt-accuracy --opt 3`; so this first wait is generous
+     * rather than too eager. The C API has no compile-time cancellation (cancellation only
+     * exists after a compiled model is created), so once the timeout fires the worker thread
+     * is left stuck holding the native backend mutex. Never call into LiteRT again in this
+     * process (including shutdown) — fall back to Vulkan for the rest of the session.
+     */
+    @Volatile
+    private var liteRtHung = false
+
+    /** How long a single LiteRT compile may block before we give up and fall back to Vulkan. */
+    private const val LITE_RT_INIT_TIMEOUT_MS = 180_000L
+
     init {
         libraryLoaded = try {
             System.loadLibrary("waifu2x-jni")
@@ -264,7 +302,10 @@ object Waifu2x {
         if (!libraryLoaded) return false
         if (model.backend != UpscaleModelSpec.Backend.LITERT_NPU) return false
         setModel(model)
-        return ensureEngine(context)
+        val ok = ensureEngine(context)
+        // A failed MTK/LiteRT init falls back to Vulkan inside ensureEngine; report that
+        // as failure to the settings UI instead of a misleading "compile done" toast.
+        return ok && activeModel?.id == model.id
     }
 
     /**
@@ -383,6 +424,17 @@ object Waifu2x {
         }
     }
 
+    /** 当前正在 LiteRT 推理里的页号（-1=空闲）；供 [currentInferencePage] 与 [abortProcessing] 使用。 */
+    @Volatile
+    private var liteRtRunningPage: Int = -1
+
+    /** 仅用于把 LiteRT 原生调用串行化（与 QNN 的 native g_lock 等价），不做任何丢弃/限流。 */
+    private val liteRtSlotLock = ReentrantLock()
+
+    /** 被抢占打断的页号；供 [wasAborted] 判定（QNN 用 native 的 g_last_aborted_id）。 */
+    @Volatile
+    private var liteRtAbortedPage: Int = Int.MIN_VALUE
+
     /**
      * Runs AI upscaling on [input]. **Blocking** — call it from a background thread.
      * Returns the upscaled bitmap, or null when unavailable / failed (caller keeps the original).
@@ -421,31 +473,55 @@ object Waifu2x {
             // → 线程饥饿真实存在，再考虑把增强搬出解码器。
             // Komiho (2026-10-01): 可见页优先闸门 —— 只包住「进原生锁 → 推理 → 释放」这一段，
             // wait/proc 的计时口径完全不变。判据 = 这次请求的页号就是阅读器刚标记的可见页。
-            val visible = id >= 0 && id == visiblePageIndex
+            // 没有页号信息（条漫 / PDF / 未知来源）时按可见处理（不排在预取之后）。
+            // LiteRT 与 QNN 共用同一套闸门：排队的请求都会执行，不做丢弃。
+            val visible = id < 0 || visiblePageIndex < 0 || id == visiblePageIndex
             var waitMs = 0L
             var procMs = 0L
-            // 闸门排队与原生锁排队是同一件事（都在等 GPU 空出来），所以一起计入 [waitMs]
-            // —— 角标据此剔除的总排队时间才不会漏掉这一段。
-            // 用 eu.kanade.tachiyomi.diagnostic.DiagLog 而非项目 logcat()：release 构建下 XLog 级别是 WARN
-            // （App.kt 的 setupExhLogging），logcat() 的 DEBUG/INFO 会被整条吞掉；DiagLog
-            // 同时写 android.util.Log 与进程内缓冲，所以 logcat 与「导出诊断日志」都能拿到。
             // Komiho (2026-10-27): 引擎不同，推理入口不同 —— LiteRT 走 Bitmap 直通（native 内
             // 逐行拷贝，避免 Kotlin 侧为大页再开一份上百 MB 的紧凑缓冲）。
             val litert = activeModel?.backend == UpscaleModelSpec.Backend.LITERT_NPU
             val waitStart = android.os.SystemClock.uptimeMillis()
-            val out = prioritizeEnhancement(visible) {
-                if (litert) LiteRtNative.clearAbort() else nativeClearAbortProcessing()
-                waitMs = android.os.SystemClock.uptimeMillis() - waitStart
-
-                eu.kanade.tachiyomi.diagnostic.DiagLog.d(
-                    TAG_ENGINE,
-                    "infer begin page=$id ${argb.width}x${argb.height} " +
-                        "engine=${if (litert) "litert" else activeModel?.backend}",
-                )
-                val procStart = android.os.SystemClock.uptimeMillis()
-                val result = if (litert) LiteRtNative.processBitmap(argb) else nativeProcess(argb, id)
-                procMs = android.os.SystemClock.uptimeMillis() - procStart
-                result
+            var litertPureMs = -1L
+            val out: Bitmap? = prioritizeEnhancement(visible) {
+                if (litert) {
+                    liteRtSlotLock.lock()
+                    try {
+                        waitMs = android.os.SystemClock.uptimeMillis() - waitStart
+                        liteRtRunningPage = id
+                        LiteRtNative.clearAbort()
+                        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                            TAG_ENGINE,
+                            "infer begin page=$id ${argb.width}x${argb.height} engine=litert visible=$visible",
+                        )
+                        val timingOut = LongArray(2) { -1L }
+                        val procStart = android.os.SystemClock.uptimeMillis()
+                        val result = LiteRtNative.processBitmap(argb, timingOut)
+                        procMs = android.os.SystemClock.uptimeMillis() - procStart
+                        litertPureMs = timingOut[1]
+                        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                            TAG_ENGINE,
+                            "infer end page=$id engine=litert ok=${result != null} " +
+                                "nativeTotal=${timingOut[0]}ms nativeInference=${timingOut[1]}ms",
+                        )
+                        result
+                    } finally {
+                        liteRtRunningPage = -1
+                        liteRtSlotLock.unlock()
+                    }
+                } else {
+                    nativeClearAbortProcessing()
+                    waitMs = android.os.SystemClock.uptimeMillis() - waitStart
+                    eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                        TAG_ENGINE,
+                        "infer begin page=$id ${argb.width}x${argb.height} " +
+                            "engine=${activeModel?.backend}",
+                    )
+                    val procStart = android.os.SystemClock.uptimeMillis()
+                    val result = nativeProcess(argb, id)
+                    procMs = android.os.SystemClock.uptimeMillis() - procStart
+                    result
+                }
             }
 
             // Komiho：记录**真正跑完的那台引擎**，供阅读器角标显示 CPU/GPU/NPU OK。
@@ -469,20 +545,20 @@ object Waifu2x {
                 }
             }
 
-            // Komiho：原生自报的纯推理耗时（已剔除 nativeProcess 内部那次 g_lock 排队）。
-            // 读不到就保持 -1，角标退回「只剔第一段等锁」的旧口径（fail-open，不会算错方向）。
-            val pureMs = try {
-                if (litert) LiteRtNative.lastInferenceMs() else nativeGetLastInferenceMs()
-            } catch (e: Throwable) {
-                -1L
+            val pureMs = if (litert) {
+                litertPureMs
+            } else {
+                try {
+                    nativeGetLastInferenceMs()
+                } catch (e: Throwable) {
+                    -1L
+                }
             }
 
             timing?.waitMs = waitMs
             timing?.procMs = procMs
             timing?.nativeInferenceMs = pureMs
 
-            // Komiho 诊断：把「排队等待」与「纯推理」拆开。
-            // ⚠️ 老脚本按 `total=…ms src=… from=…` 解析，所以新字段一律追加在 `from=` **之后**。
             eu.kanade.tachiyomi.diagnostic.DiagLog.d(
                 "Waifu2xTiming",
                 "wait=${waitMs}ms inference=${procMs}ms total=${waitMs + procMs}ms " +
@@ -509,7 +585,14 @@ object Waifu2x {
         } finally {
             // Komiho (2026-10-27): LiteRT 引擎与 waifu2x-jni 是两套独立状态，必须各自释放 ——
             // `nativeDestroy()` 只清 ncnn/QNN 那一边。
-            runCatching { LiteRtNative.shutdown() }
+            if (liteRtHung) {
+                eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                    TAG_ENGINE,
+                    "litert shutdown skipped: native compiler thread hung in this process",
+                )
+            } else {
+                runCatching { LiteRtNative.shutdown() }
+            }
             isInitialized = false
             activeModel = null
             appliedTileSize = -1
@@ -535,7 +618,13 @@ object Waifu2x {
      * [abortProcessing] 的守卫「多保护一次」（本来也没有推理可打断），方向安全。
      */
     fun currentInferencePage(): Int = try {
-        if (libraryLoaded) (nativeGetProgress() ushr 32).toInt() else -1
+        if (activeModel?.backend == UpscaleModelSpec.Backend.LITERT_NPU) {
+            liteRtRunningPage
+        } else if (libraryLoaded) {
+            (nativeGetProgress() ushr 32).toInt()
+        } else {
+            -1
+        }
     } catch (_: Throwable) {
         -1
     }
@@ -567,6 +656,7 @@ object Waifu2x {
         // Komiho (2026-10-27): LiteRT 有自己的一套 abort 标志（native 侧注册成了 LiteRT 的
         // 取消回调），两套互不相通，必须按当前引擎分别发。
         if (activeModel?.backend == UpscaleModelSpec.Backend.LITERT_NPU) {
+            if (running >= 0) liteRtAbortedPage = running
             LiteRtNative.abort()
             return
         }
@@ -579,7 +669,11 @@ object Waifu2x {
 
     /** Real progress (0..100) of the current inference, or -1 when idle. */
     fun progressPercent(): Int = try {
-        (nativeGetProgress() and 0xFFFFFFFFL).toInt()
+        if (activeModel?.backend == UpscaleModelSpec.Backend.LITERT_NPU) {
+            LiteRtNative.progress()
+        } else {
+            (nativeGetProgress() and 0xFFFFFFFFL).toInt()
+        }
     } catch (_: Exception) {
         -1
     }
@@ -597,7 +691,15 @@ object Waifu2x {
      * （导出退化为「只有 Kotlin 侧两个来源」，不阻断导出）。
      */
     fun nativeLogs(): String = try {
-        if (libraryLoaded) nativeGetLogs().orEmpty() else ""
+        val ncnnLogs = if (libraryLoaded) {
+            runCatching { nativeGetLogs() }.getOrNull().orEmpty()
+        } else {
+            ""
+        }
+        // Komiho (2026-12-20): MTK LiteRT 后端跑在独立的 liblitert-jni.so 里，
+        // 也有自己的原生日志环；一起并入，导出的诊断日志才看得到 MTK 初始化/编译细节。
+        val litertLogs = LiteRtNative.logs()
+        listOf(ncnnLogs, litertLogs).filter { it.isNotEmpty() }.joinToString("\n")
     } catch (_: Throwable) {
         ""
     }
@@ -658,7 +760,11 @@ object Waifu2x {
      * 补算与降级判定一律读那份应用层登记；这里只保留「这次失败要不要跑 CPU 兜底」的当场判断。
      */
     fun wasAborted(id: Int): Boolean = try {
-        nativeWasAborted(id)
+        if (activeModel?.backend == UpscaleModelSpec.Backend.LITERT_NPU) {
+            liteRtAbortedPage == id
+        } else {
+            nativeWasAborted(id)
+        }
     } catch (_: Throwable) {
         false
     }
@@ -706,6 +812,17 @@ object Waifu2x {
     private fun ensureEngine(context: Context): Boolean = synchronized(this) {
         val model = requestedModel
         if (isInitialized && activeModel == model) return true
+        // Komiho (2026-12-26): 本进程已确认该 LiteRT 模型不可用（编译超时/失败）时，直接复用
+        // 已加载的 Vulkan Default 引擎，不再走失败分支重建 ncnn。否则 MihonSyEnhancer 每次
+        // process 都会 setModel(SPAN)，这里会反复 fallback→nativeInitW2xEx，与并行推理抢引擎锁
+        // （issue #4 第三轮日志：page1 预取因此 3ms 被打断成 skip，当前页回退表现成「不立即生效」）。
+        if (model.backend == UpscaleModelSpec.Backend.LITERT_NPU &&
+            isInitialized && activeModel?.id == AiUpscaleModel.Default.id &&
+            (liteRtHung || liteRtFailureReason(context, model.id) != null)
+        ) {
+            requestedModel = AiUpscaleModel.Default
+            return true
+        }
         eu.kanade.tachiyomi.diagnostic.DiagLog.d(
             TAG_ENGINE,
             "engine init begin model=${model.id} backend=${model.backend}",
@@ -737,6 +854,8 @@ object Waifu2x {
             }
             requestedModel = AiUpscaleModel.Default
             onQnnFallback?.invoke(model)
+            // 已有一个可用的 Vulkan Default 引擎时不要重建（重建会拆掉正在被并行预取使用的引擎）。
+            if (isInitialized && activeModel?.id == AiUpscaleModel.Default.id) return true
             return ensureEngineLocked(context, AiUpscaleModel.Default)
         }
 
@@ -755,10 +874,13 @@ object Waifu2x {
             }
             logcat(LogPriority.WARN) {
                 "Waifu2x: NPU UNAVAILABLE — LiteRT init failed for ${model.id} " +
-                    "(device mtk=${LiteRtNative.isMtkDevice()}); falling back to Vulkan Default"
+                    "(device mtk=${LiteRtNative.isMtkDevice()} " +
+                    "soc=${LiteRtNative.socDescription()}); falling back to Vulkan Default"
             }
             requestedModel = AiUpscaleModel.Default
             onQnnFallback?.invoke(model)
+            // 同上：复用已加载的 Vulkan Default，避免每页重试/重建引发并发打断。
+            if (isInitialized && activeModel?.id == AiUpscaleModel.Default.id) return true
             return ensureEngineLocked(context, AiUpscaleModel.Default)
         }
         return ensureEngineLocked(context, model)
@@ -859,6 +981,23 @@ object Waifu2x {
      * 用户看到的是「选了 NPU 模型后彻底卡死」，日志里也只剩重复的失败刷屏。见 [liteRtFailureKey]。
      */
     private fun initLiteRtEngine(context: Context, model: UpscaleModelSpec): Boolean {
+        // 即使设置里残留了 MTK 模型 id，也不能在被屏蔽的 SoC 上尝试编译 ——
+        // MT6995（9600 / 9600 Pro）会在厂商 libmvpu_runtime_31.so 的编译线程里直接 SIGABRT。
+        if (!LiteRtNative.isSupportedSoc()) {
+            eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                TAG_ENGINE,
+                "litert init skipped model=${model.id}: soc=${LiteRtNative.socDescription()} " +
+                    "is a blocked new-arch MTK SoC",
+            )
+            return false
+        }
+        if (liteRtHung) {
+            eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                TAG_ENGINE,
+                "litert init skipped model=${model.id}: native compiler hung earlier in this process",
+            )
+            return false
+        }
         liteRtFailureReason(context, model.id)?.let { recorded ->
             logcat(LogPriority.WARN) {
                 "Waifu2x: skip LiteRT init for ${model.id} — failed before on this exact build " +
@@ -870,16 +1009,50 @@ object Waifu2x {
         val workDir = File(context.noBackupFilesDir, "mediatek-npu/${model.id}").apply { mkdirs() }
         eu.kanade.tachiyomi.diagnostic.DiagLog.d(
             TAG_ENGINE,
-            "litert init begin model=${model.id} model=$modelFile",
+            "litert init begin model=${model.id} model=$modelFile " +
+                "soc=${LiteRtNative.socDescription()} api=${android.os.Build.VERSION.SDK_INT}",
         )
-        val error = LiteRtNative.initialize(
-            model = modelFile,
-            cacheDir = workDir,
-            libraryDir = context.applicationInfo.nativeLibraryDir,
-            scale = model.scale,
-            padding = model.padding,
-            cpuOnly = false,
-        )
+        // Komiho (2026-12-25): LiteRtCreateCompiledModel has no compile-time timeout/cancel API
+        // (a bad graph can hang NeuroPilot indefinitely on some firmware). Run the blocking
+        // native init on a worker thread and give up after LITE_RT_INIT_TIMEOUT_MS; the caller
+        // then falls back to Vulkan instead of leaving the UI stuck on "Compiling…" forever.
+        val resultRef = AtomicReference<String?>()
+        val done = CountDownLatch(1)
+        val worker = Thread({
+            val result = runCatching {
+                LiteRtNative.initialize(
+                    model = modelFile,
+                    cacheDir = workDir,
+                    libraryDir = context.applicationInfo.nativeLibraryDir,
+                    scale = model.scale,
+                    padding = model.padding,
+                    cpuOnly = false,
+                )
+            }.getOrElse { it.message ?: "initialize failed" }
+            resultRef.set(result)
+            done.countDown()
+        }, "litert-init-${model.id}")
+        worker.isDaemon = true
+        worker.start()
+        val finished = try {
+            done.await(LITE_RT_INIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!finished) {
+            liteRtHung = true
+            val timeoutError = "LiteRT compile timed out after ${LITE_RT_INIT_TIMEOUT_MS}ms " +
+                "(native compiler hung; LiteRT disabled for this process)"
+            eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                TAG_ENGINE,
+                "litert init timeout model=${model.id}: $timeoutError",
+            )
+            logcat(LogPriority.WARN) { "Waifu2x: $timeoutError (${model.id})" }
+            recordLiteRtFailure(context, model.id, timeoutError)
+            return false
+        }
+        val error = resultRef.get()
         eu.kanade.tachiyomi.diagnostic.DiagLog.d(TAG_ENGINE, "litert init end error=$error")
         if (error != null) {
             logcat(LogPriority.WARN) { "Waifu2x: LiteRT init failed for ${model.id}: $error" }
@@ -900,20 +1073,24 @@ object Waifu2x {
     }
 
     /**
-     * 失败记忆的环境指纹：**系统指纹 + App 安装时间 + 后端版本**。
+     * 失败记忆的环境指纹：**系统指纹 + App 安装时间 + 后端版本 + 模型缓存版本**。
      *
-     * 为什么是这三样：
+     * 为什么是这四样：
      *  - `FINGERPRINT` 变 = 系统 OTA，芯片侧驱动/固件可能已经不同，值得再试一次；
      *  - `lastUpdateTime` 变 = 装了新 APK（同版本重装也算），我们的代码/模型可能已修；
-     *  - 后端版本变 = litert 运行时升级，编译能力可能变了。
-     * 三者任一变化即视为「新环境」，允许重试一次 —— 不需要额外的「重试」按钮，也不会永久拉黑。
+     *  - 后端版本变 = litert 运行时升级，编译能力可能变了；
+     *  - [MODEL_CACHE_VERSION] 变 = 模型包内容重新导出（例如 MTK 模型改用 FLOAT32
+     *    常量权重 / rank-4 pixel shuffle），之前记下的 504 不再代表新模型，
+     *    必须给一次重试 —— 否则只换模型包 APK 时这里的 lastUpdateTime 不会变，
+     *    新模型永远不会被尝试。
      */
     private fun liteRtFailureKey(context: Context): String {
         val installed = runCatching {
             @Suppress("DEPRECATION")
             context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
         }.getOrDefault(-1L)
-        return "${android.os.Build.FINGERPRINT}|$installed|${LiteRtNative.version().orEmpty()}"
+        return "${android.os.Build.FINGERPRINT}|$installed|${LiteRtNative.version().orEmpty()}|" +
+            "models=$MODEL_CACHE_VERSION"
     }
 
     private fun liteRtFailureFile(context: Context, modelId: String): File =
@@ -1076,6 +1253,12 @@ object Waifu2x {
     val isCdspAvailable: Boolean
         get() {
             cdspAvailable?.let { return it }
+            // Komiho (2026-12-25): 联发科平台没有高通 CDSP；直接判 false，避免在 MTK 机上
+            // 打印误导性的 "CDSP unavailable ... hiding NPU models" 警告（MTK 走 LiteRT_NPU）。
+            if (LiteRtNative.isMtkDevice()) {
+                cdspAvailable = false
+                return false
+            }
             val devFiles = File("/dev").listFiles()
             val found: String? = devFiles
                 ?.firstOrNull { f -> "cdsp" in f.name && f.name != "rdbg_cdsp" }
@@ -1170,20 +1353,25 @@ object Waifu2x {
         UpscaleModelSpec.Backend.NCNN_VULKAN -> isVulkanAvailable
         // CDSP first: no compute DSP means no model could ever run on this device.
         UpscaleModelSpec.Backend.QNN_HTP -> isCdspAvailable && isQnnRuntimeAvailable
-        // Komiho (2026-10-27): MTK 走 LiteRT+NeuroPilot —— 先按平台判断（不触发 dlopen），
+        // Komiho (2026-10-27): MTK 走 LiteRT+NeuroPilot —— 先按平台代际白名单判断（不触发 dlopen），
         // 再确认 litert-jni 随包可加载。真正的能力判定在 native 的全量委托校验。
-        UpscaleModelSpec.Backend.LITERT_NPU -> LiteRtNative.isMtkDevice() && LiteRtNative.isLoaded
+        // Komiho (2026-12-25): 新架构黑名单（仅 9600 Pro MT6995）：9600 Pro 不在官方支持列表里
+        // 且会在厂商 runtime 里直接 SIGABRT，在列表层隐藏比崩溃回退更安全；9500（MT6993）
+        // 属于 LiteRT 官方支持平台，已放开用于测试验证。
+        UpscaleModelSpec.Backend.LITERT_NPU ->
+            LiteRtNative.isSupportedSoc() && LiteRtNative.isLoaded
     }
 
     /**
      * Komiho (2026-10-27): 本机是否**存在**任何 NPU 路线（决定设置页是否显示「NPU」一行）。
      *
-     * 骁龙看 CDSP + QNN runtime；联发科看平台 + litert-jni 能否加载。两条都不是「一定跑得动」，
-     * 只是「有这条路可试」—— 真正能不能跑由各模型的 [isModelSupported] 与初始化结果决定。
+     * 骁龙看 CDSP + QNN runtime；联发科看平台代际白名单 + litert-jni 能否加载。两条都不是
+     * 「一定跑得动」，只是「有这条路可试」—— 真正能不能跑由各模型的 [isModelSupported]
+     * 与初始化结果决定。
      */
     fun isNpuAvailable(): Boolean =
         (isCdspAvailable && isQnnRuntimeAvailable) ||
-            (LiteRtNative.isMtkDevice() && LiteRtNative.isLoaded)
+            (LiteRtNative.isSupportedSoc() && LiteRtNative.isLoaded)
 
     /**
      * Extracts the given model's assets into the cache dir and returns its absolute path.

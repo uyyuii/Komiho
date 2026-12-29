@@ -8,7 +8,7 @@
 
 Supports **Komga, local files, WebDAV, SMB** and more comic sources
 
-Package `cn.ruzhe.komiho` ｜ Version 1.6.0 (15) ｜ Android 8.0+
+Package `cn.ruzhe.komiho` ｜ Version 1.9.0 (18) ｜ Android 8.0+
 
 [English](./README.en.md) | [中文](./README.md)
 
@@ -63,8 +63,6 @@ Komiho's image enhancement runs at the decode stage; please allow some time on f
 AnimeVideo suits color comics better, Omni-Mini suits black-and-white comics, and Omni-Turbo is more powerful but slower.
 GPU tile size affects processing speed; 192 is recommended.
 For the best experience, choose a model that fits your device.
-
-NPU models may show slight color shift — a trade-off for speed and performance, not a bug.
 
 ### 🖥️ Tablet & large screen
 

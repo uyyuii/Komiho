@@ -29,6 +29,7 @@ import coil3.asDrawable
 import coil3.dispose
 import coil3.imageLoader
 import coil3.request.CachePolicy
+import coil3.request.Disposable
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
@@ -47,6 +48,7 @@ import eu.kanade.tachiyomi.data.coil.enhanced
 import eu.kanade.tachiyomi.data.coil.originalSizeDisplay
 import eu.kanade.tachiyomi.data.coil.pageIndex
 import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.tachiyomi.ui.reader.panel.Panel
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonSubsamplingImageView
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.EnhanceTimings
@@ -83,6 +85,23 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     private var pageView: View? = null
 
+    /** 当前真正交给 SSIV 显示的位图（Coil 增强后的最终图）；供条漫分镜复用，不归调用方回收。 */
+    private var currentDisplayedBitmap: Bitmap? = null
+
+    fun displayedBitmap(): Bitmap? = currentDisplayedBitmap?.takeIf { !it.isRecycled }
+
+    /** 正在进行的 Coil 增强/解码请求，可在进入分镜等场景取消，避免与分镜抢占 NPU。 */
+    private var coilRequestDisposable: Disposable? = null
+
+    fun cancelPendingCoilRequest(): Boolean {
+        val disposable = coilRequestDisposable ?: return false
+        coilRequestDisposable = null
+        disposable.dispose()
+        return true
+    }
+    private val panelSelectionOverlay = PanelSelectionOverlayView(context)
+    private val panelCardOverlay = PanelCardOverlayView(context)
+
     private var config: Config? = null
 
     var onImageLoaded: (() -> Unit)? = null
@@ -97,6 +116,15 @@ open class ReaderPageImageView @JvmOverloads constructor(
      * 子视图之上。非纸档位零开销（[PaperPageTexture.drawOver] 直接返回）。
      */
     override fun dispatchDraw(canvas: Canvas) {
+        // 实时跟随「显示增强状态」开关：关闭时隐藏详细角标，开启时恢复（无需等下一页重新解码）。
+        enhanceStatusView?.let { tv ->
+            val preferences = Injekt.get<ReaderPreferences>()
+            val show = enhanceBadgeText != null &&
+                preferences.enhancementMode.get() != 0 &&
+                preferences.showEnhancementStatus.get()
+            val target = if (show) View.VISIBLE else View.GONE
+            if (tv.visibility != target) tv.visibility = target
+        }
         super.dispatchDraw(canvas)
         PaperPageTexture.drawOver(canvas, width, height)
     }
@@ -130,6 +158,128 @@ open class ReaderPageImageView @JvmOverloads constructor(
         } else if (doubleTapZoomScale > 0f) {
             view.setDoubleTapZoomScale(doubleTapZoomScale)
         }
+    }
+
+    /**
+     * Komiho: 分镜模式可在本页加载后随时开关，不能只依赖 onReady 时的 Config 快照。
+     * 关闭时不要压低用户当前的手动缩放，避免画面突然被强制拉回。
+     */
+    fun setPanelReadingEnabled(enabled: Boolean) {
+        val previous = config
+        config = config?.copy(panelReading = enabled)
+        if (!enabled) {
+            hidePanelSelection()
+            hidePanelCard()
+        }
+        val view = pageView as? SubsamplingScaleImageView ?: return
+
+        // 分镜模式使用独立的整页基准，不能继承用户当前缩放模式的 minScale；
+        // 否则“适应宽度/高度/智能填充”会把分镜目标夹住，表现为点击不缩放。
+        view.setMinimumScaleType(
+            if (enabled) SCALE_TYPE_CENTER_INSIDE else previous?.minimumScaleType ?: SCALE_TYPE_CENTER_INSIDE,
+        )
+        view.setPanEnabled(!enabled)
+        view.setZoomEnabled(!enabled)
+        if (!view.isReady || view.minScale <= 0f) return
+        val target = view.minScale * if (enabled) PANEL_MAX_ZOOM_SCALE else MAX_ZOOM_SCALE
+        // 不强行压低当前 scale；只把后续可缩放上限恢复成普通 5×。
+        view.maxScale = target
+    }
+
+    /** Komiho: 整页分镜提示层。框必须映射到图片实际显示区域，而不是整个 View。 */
+    fun showPanelSelection(panels: List<Panel>) {
+        panelSelectionOverlay.show(panels, displayedImageRect())
+        panelSelectionOverlay.bringToFront()
+    }
+
+    fun refreshPanelSelectionBounds() {
+        panelSelectionOverlay.updateImageBounds(displayedImageRect())
+    }
+
+    private fun displayedImageRect(): RectF {
+        val view = pageView as? SubsamplingScaleImageView
+        if (view != null &&
+            view.isReady &&
+            view.sWidth > 0 &&
+            view.sHeight > 0 &&
+            view.scale > 0f
+        ) {
+            val center = view.center
+            if (center != null) {
+                val left = width / 2f - center.x * view.scale
+                val top = height / 2f - center.y * view.scale
+                return RectF(
+                    left,
+                    top,
+                    left + view.sWidth * view.scale,
+                    top + view.sHeight * view.scale,
+                )
+            }
+        }
+        return RectF(0f, 0f, width.toFloat(), height.toFloat())
+    }
+
+    fun hidePanelSelection() {
+        panelSelectionOverlay.hide()
+    }
+
+    /** Komiho: B 方案分镜卡片浮层。底图保持静止，卡片内展示当前面板。 */
+    fun showPanelCard(
+        bitmap: Bitmap?,
+        panel: Panel,
+        index: Int,
+        total: Int,
+        doubleTapZoom: Boolean,
+    ) {
+        panelCardOverlay.doubleTapZoomEnabled = doubleTapZoom
+        panelCardOverlay.onExitPanel = onPanelCardExit
+        panelCardOverlay.onHorizontalSwipe = onPanelCardSwipe
+        panelCardOverlay.backgroundColorProvider = panelCardBackgroundColor
+        panelCardOverlay.show(bitmap, panel, index, total)
+        panelCardOverlay.bringToFront()
+        onPanelCardProgressChanged?.invoke(index, total)
+        notifyEnhanceStatus()
+    }
+
+    /** 当前显示内容的精简超分状态（"OK" / "SKIP"）；null 表示超分未开启。 */
+    private var enhanceStatusValue: String? = null
+    /** 详细增强角标文本；是否显示由「显示增强状态」开关实时决定。 */
+    private var enhanceBadgeText: String? = null
+
+    /** 当前页/分镜的超分状态变化时通知外层，用于状态栏的「超分状态」项。 */
+    var onEnhanceStatusChanged: ((String?) -> Unit)? = null
+
+    private fun enhanceStatusEnabled(): Boolean =
+        Injekt.get<ReaderPreferences>().enhancementMode.get() != 0
+
+    private fun resolvedEnhanceStatus(): String? =
+        if (enhanceStatusEnabled()) enhanceStatusValue ?: "SKIP" else null
+
+    internal fun notifyEnhanceStatus() {
+        onEnhanceStatusChanged?.invoke(resolvedEnhanceStatus())
+    }
+
+    internal fun setKnownEnhanceStatus(status: String?) {
+        enhanceStatusValue = status
+        notifyEnhanceStatus()
+    }
+
+    /** 分镜卡片内点击“整页”回到整页预览；由 PagerPageHolder 注入。 */
+    var onPanelCardExit: (() -> Unit)? = null
+
+    /** 分镜卡片内横向滑动（dx<0 左滑 / dx>0 右滑）；由 PagerPageHolder 注入。 */
+    var onPanelCardSwipe: ((dx: Float) -> Unit)? = null
+
+    /** 分镜卡片底色提供器；由 PagerPageHolder 按当前阅读主题注入。 */
+    var panelCardBackgroundColor: (() -> Int)? = null
+
+    /** 分镜进度（当前分镜/总分镜）变化；0/0 表示已退出分镜卡片。 */
+    var onPanelCardProgressChanged: ((current: Int, total: Int) -> Unit)? = null
+
+    fun hidePanelCard() {
+        panelCardOverlay.hide()
+        onPanelCardProgressChanged?.invoke(0, 0)
+        notifyEnhanceStatus()
     }
 
     /**
@@ -208,6 +358,70 @@ open class ReaderPageImageView @JvmOverloads constructor(
         onViewClicked?.invoke()
     }
 
+    /**
+     * Komiho: 聚焦一个归一化分镜框。返回 false 表示图片还没 ready，调用方可以稍后重试。
+     *
+     * 只放大、不裁切内容：目标缩放让整个矩形放进可视区，并保留少量边距。真正的裁切仍由
+     * SSIV 的缩放/平移完成，避免为了“填满屏幕”而把对白边缘切掉。
+     */
+    fun focusOnNormalizedRect(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        durationMs: Long = PANEL_FOCUS_DURATION_MS,
+    ): Boolean {
+        val view = pageView as? SubsamplingScaleImageView ?: return false
+        if (!view.isReady || view.sWidth <= 0 || view.sHeight <= 0) return false
+        if (width <= 0 || height <= 0) return false
+        if (right <= left || bottom <= top) return false
+
+        val sourceWidth = view.sWidth.toFloat()
+        val sourceHeight = view.sHeight.toFloat()
+        val rect = RectF(
+            left.coerceIn(0f, 1f) * sourceWidth,
+            top.coerceIn(0f, 1f) * sourceHeight,
+            right.coerceIn(0f, 1f) * sourceWidth,
+            bottom.coerceIn(0f, 1f) * sourceHeight,
+        )
+        if (rect.width() <= 0f || rect.height() <= 0f) return false
+
+        val availableWidth = this.width * PANEL_FOCUS_PADDING
+        val availableHeight = this.height * PANEL_FOCUS_PADDING
+        val targetScale = minOf(
+            availableWidth / rect.width(),
+            availableHeight / rect.height(),
+        ).coerceIn(view.minScale, view.maxScale)
+
+        val animation = view.animateScaleAndCenter(
+            targetScale,
+            PointF(rect.centerX(), rect.centerY()),
+        ) ?: return false
+        animation
+            .withDuration(durationMs)
+            .withEasing(SubsamplingScaleImageView.EASE_IN_OUT_QUAD)
+            .withInterruptible(true)
+            .start()
+        return true
+    }
+
+    /** Komiho: 回到整页视图。 */
+    fun showFullPage(durationMs: Long = PANEL_FOCUS_DURATION_MS): Boolean {
+        val view = pageView as? SubsamplingScaleImageView ?: return false
+        if (!view.isReady || view.sWidth <= 0 || view.sHeight <= 0) return false
+        val targetScale = view.minScale.coerceAtMost(view.maxScale)
+        val animation = view.animateScaleAndCenter(
+            targetScale,
+            PointF(view.sWidth / 2f, view.sHeight / 2f),
+        ) ?: return false
+        animation
+            .withDuration(durationMs)
+            .withEasing(SubsamplingScaleImageView.EASE_IN_OUT_QUAD)
+            .withInterruptible(true)
+            .start()
+        return true
+    }
+
     open fun onPageSelected(forward: Boolean) {
         with(pageView as? SubsamplingScaleImageView) {
             if (this == null) return
@@ -235,6 +449,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         val config = config
         if (config != null &&
             config.landscapeZoom &&
+            !config.panelReading &&
             config.minimumScaleType == SCALE_TYPE_CENTER_INSIDE &&
             isSpreadAspectRatio() &&
             scale == minScale
@@ -279,8 +494,12 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     fun setImage(drawable: Drawable, config: Config) {
         this.config = config
+        currentDisplayedBitmap = (drawable as? BitmapDrawable)?.bitmap
         // MihonSY: hide any leftover enhancement status from the previous image.
         enhanceStatusView?.visibility = View.GONE
+        enhanceStatusValue = null
+        enhanceBadgeText = null
+        notifyEnhanceStatus()
         if (drawable is Animatable) {
             prepareAnimatedImageView()
             setAnimatedImage(drawable, config)
@@ -293,6 +512,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     fun setImage(source: BufferedSource, isAnimated: Boolean, config: Config, skipEnhance: Boolean = false) {
         this.config = config
         this.skipEnhance = skipEnhance
+        currentDisplayedBitmap = null
         // Komiho 诊断：记下「发起显示」的时刻，首帧回调时打一行耗时 —— 「某页特别卡」时用来
         // 分清是解码慢（耗时在大头）还是绘制卡（耗时很小但掉帧），也能看出同一页被重复 setImage。
         showStartedAt = android.os.SystemClock.uptimeMillis()
@@ -303,6 +523,9 @@ open class ReaderPageImageView @JvmOverloads constructor(
         )
         // MihonSY: hide any leftover enhancement status from the previous image.
         enhanceStatusView?.visibility = View.GONE
+        enhanceStatusValue = null
+        enhanceBadgeText = null
+        notifyEnhanceStatus()
         if (isAnimated) {
             prepareAnimatedImageView()
             setAnimatedImage(source, config)
@@ -312,12 +535,16 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
     }
 
-    fun recycle() = pageView?.let {
-        when (it) {
-            is SubsamplingScaleImageView -> it.recycle()
-            is AppCompatImageView -> it.dispose()
+    fun recycle() {
+        cancelPendingCoilRequest()
+        currentDisplayedBitmap = null
+        pageView?.let {
+            when (it) {
+                is SubsamplingScaleImageView -> it.recycle()
+                is AppCompatImageView -> it.dispose()
+            }
+            it.isVisible = false
         }
-        it.isVisible = false
     }
 
     // MihonSY -->
@@ -375,47 +602,39 @@ open class ReaderPageImageView @JvmOverloads constructor(
      */
     internal fun showEnhancementOutcome(success: Boolean, elapsedMillis: Long, output: String? = null) {
         val preferences = Injekt.get<ReaderPreferences>()
-        if (preferences.enhancementMode.get() == 0 || !preferences.showEnhancementStatus.get()) return
-        val tv = ensureEnhanceStatusView()
-        tv.text = if (success) {
-            String.format(
-                java.util.Locale.US,
-                "%s %.1fs%s",
-                engineLabel(pageIndex),
-                elapsedMillis / 1000f,
+        val enabled = preferences.enhancementMode.get() != 0
+        enhanceStatusValue = if (enabled) {
+            if (success && !skipEnhance) "OK" else "SKIP"
+        } else {
+            null
+        }
+        if (enabled) {
+            val tv = ensureEnhanceStatusView()
+            val badgeText = if (success) {
+                String.format(
+                    java.util.Locale.US,
+                    "%s %.1fs",
+                    enhancementEngineLabel(pageIndex),
+                    elapsedMillis / 1000f,
+                )
+            } else {
+                context.getString(R.string.reader_enhancement_skipped)
+            }
+            tv.text = if (success) {
                 // Komiho (2026-09-26): 附输出分辨率（如 1080×1620）—— 降采样核/开关排障时
                 // 直接看最终出图尺寸，不用再猜链路走到哪一步。
-                output?.let { " $it" }.orEmpty(),
-            )
-        } else {
-            context.getString(R.string.reader_enhancement_skipped)
-        }
-        tv.visibility = View.VISIBLE
-    }
-
-    /**
-     * Komiho: engine tag for the badge. CPU 档（Lanczos3 / Catmull-Rom）本身就是 CPU，直接标
-     * `CPU OK`；AI 档要看原生侧真正跑的是哪台引擎 —— 见 [Waifu2x.engineFor]。
-     *
-     * 2026-09-19：按**页号**取引擎，而不是读全局 `lastEngine`。增强是并发跑的（预取 + 当前页），
-     * 全局槽会被别的页覆盖 —— 曾导致「明明跑的是 NPU，角标却显示 CPU OK」。
-     */
-    private fun engineLabel(pageIndex: Int): String =
-        when (Injekt.get<ReaderPreferences>().enhancementMode.get()) {
-            // CPU resampler modes (2 = Lanczos3, 3 = Catmull-Rom) never touch the native engines.
-            2, 3 -> "CPU OK"
-            else -> when (Waifu2x.engineFor(pageIndex)) {
-                // 骁龙 HTP 与 MTK APU 都算 NPU —— 两者都已校验「全量委托」，不会把 CPU 回退
-                // 标成 NPU（见 QNN/LiteRT 的初始化分支）。
-                Waifu2x.EngineKind.QNN_HTP -> "NPU OK"
-                Waifu2x.EngineKind.LITERT_NPU -> "NPU OK"
-                Waifu2x.EngineKind.NCNN_VULKAN -> "GPU OK"
-                // Komiho (2026-10-25): NONE 不再表示「CPU 兜底」—— 那条路径已删除。
-                // 它现在只表示「本页没有 AI 结果」，此时 `success` 必为 false、角标走
-                // 「跳过」文案，这里的值只是兜底，不再冒充 CPU 完成。
-                Waifu2x.EngineKind.NONE -> "SKIP"
+                badgeText + output?.let { " $it" }.orEmpty()
+            } else {
+                badgeText
             }
+            enhanceBadgeText = badgeText
+            tv.visibility = if (preferences.showEnhancementStatus.get()) View.VISIBLE else View.GONE
+        } else {
+            enhanceBadgeText = null
+            enhanceStatusView?.visibility = View.GONE
         }
+        notifyEnhanceStatus()
+    }
     // MihonSY <--
 
     /**
@@ -499,11 +718,23 @@ open class ReaderPageImageView @JvmOverloads constructor(
             setOnClickListener { this@ReaderPageImageView.onViewClicked() }
         }
         addView(pageView, MATCH_PARENT, MATCH_PARENT)
+        if (panelSelectionOverlay.parent == null) {
+            addView(panelSelectionOverlay, MATCH_PARENT, MATCH_PARENT)
+        }
+        if (panelCardOverlay.parent == null) {
+            addView(panelCardOverlay, MATCH_PARENT, MATCH_PARENT)
+        }
+        panelSelectionOverlay.bringToFront()
+        panelCardOverlay.bringToFront()
     }
 
     private fun SubsamplingScaleImageView.setupZoom(config: Config?) {
-        // 5x zoom
-        maxScale = scale * MAX_ZOOM_SCALE
+        // 普通阅读 5x；分镜模式允许更大的自动聚焦倍数，否则小格会被截掉一部分。
+        maxScale = scale * if (config?.panelReading == true) {
+            PANEL_MAX_ZOOM_SCALE
+        } else {
+            MAX_ZOOM_SCALE
+        }
         // Komiho: 关闭「双击缩放」时把双击目标设成当前缩放 —— 双击等于不放大。
         // 配合 `Pager.tapImmediate`：没有双击判定后，点击翻页才能做到抬手即启动。
         doubleTapZoomEnabled = config?.doubleTapZoom != false
@@ -523,7 +754,11 @@ open class ReaderPageImageView @JvmOverloads constructor(
         config: Config,
     ) = (pageView as? SubsamplingScaleImageView)?.apply {
         setDoubleTapZoomDuration(config.zoomDuration.getSystemScaledDuration())
-        setMinimumScaleType(config.minimumScaleType)
+        setMinimumScaleType(
+            if (config.panelReading) SCALE_TYPE_CENTER_INSIDE else config.minimumScaleType,
+        )
+        setPanEnabled(!config.panelReading)
+        setZoomEnabled(!config.panelReading)
         setMinimumDpi(1) // Just so that very small image will be fit for initial load
         setCropBorders(config.cropBorders)
         setOnImageEventListener(
@@ -542,6 +777,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
         when (data) {
             is BitmapDrawable -> {
+                currentDisplayedBitmap = data.bitmap
                 setImage(ImageSource.bitmap(data.bitmap))
                 isVisible = true
             }
@@ -567,10 +803,15 @@ open class ReaderPageImageView @JvmOverloads constructor(
                 // streams fall back to the original SSIV direct-decode path.
                 // Komiho: 深度裁剪边缘开启时也必须走这条链 —— SSIV 直解路径带不上
                 // aggressiveCrop 参数（它内部按纯白边算法裁边），会退回标准裁切。
+                // Komiho: 伽马在 12 以下走解码期 LUT，也必须走这条链，否则 SSIV 直解绕过像素处理，
+                // 滤镜静默失效。12+ 由显示层 shader 做，不需要为它改解码路径。
+                val gammaNeedsDecode = Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+                    preferences.gammaValueOrNull() != null
                 val enhancementOn = (
                     preferences.enhancementMode.get() != 0 ||
                         einkGrayOn ||
-                        config.cropBordersAggressive
+                        config.cropBordersAggressive ||
+                        gammaNeedsDecode
                     ) &&
                     isStandardImageStream(data)
                 if (!enhancementOn) {
@@ -609,7 +850,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     "KomihoPageShow",
                     "page=$pageIndex engine=coil type=$detectedType enhanced=${preferences.enhancementMode.get() != 0 && !this@ReaderPageImageView.skipEnhance}",
                 )
-                ImageRequest.Builder(context)
+                val request = ImageRequest.Builder(context)
                     .data(data)
                     .memoryCachePolicy(CachePolicy.DISABLED)
                     .diskCachePolicy(CachePolicy.DISABLED)
@@ -624,7 +865,9 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     .pageIndex(this@ReaderPageImageView.pageIndex)
                     .target(
                         onSuccess = { result ->
+                            coilRequestDisposable = null
                             val image = result as BitmapImage
+                            currentDisplayedBitmap = image.bitmap
                             setImage(ImageSource.bitmap(image.bitmap))
                             isVisible = true
                             // Komiho: webtoon 条目是 WRAP_CONTENT，NPU 增强是同步解码，
@@ -635,11 +878,22 @@ open class ReaderPageImageView @JvmOverloads constructor(
                             if (this@ReaderPageImageView.isWebtoon) {
                                 val bmp = image.bitmap
                                 if (bmp.width > 0) {
+                                    val lpBefore = this@ReaderPageImageView.layoutParams
+                                    val mBefore = lpBefore as? android.view.ViewGroup.MarginLayoutParams
                                     val viewWidth = this@ReaderPageImageView.width.takeIf { it > 0 }
                                         ?: this@ReaderPageImageView.context.resources.displayMetrics.widthPixels
                                     val computedHeight = (bmp.height * viewWidth / bmp.width.toFloat()).toInt()
                                     this@ReaderPageImageView.layoutParams?.height = computedHeight
                                     this@ReaderPageImageView.requestLayout()
+                                    eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                                        "WebtoonLayout",
+                                        "imgSet page=$pageIndex bmp=${bmp.width}x${bmp.height} " +
+                                            "viewW=${this@ReaderPageImageView.width} viewH=${this@ReaderPageImageView.height} " +
+                                            "useW=$viewWidth computedH=$computedHeight " +
+                                            "lp=${lpBefore?.javaClass?.simpleName} lpW=${lpBefore?.width} " +
+                                            "lpH=${lpBefore?.height}->${this@ReaderPageImageView.layoutParams?.height} " +
+                                            "ms=${mBefore?.marginStart} me=${mBefore?.marginEnd}",
+                                    )
                                 }
                             }
                             // Komiho: 尺寸门 / HARDWARE / 输入已回收这些「什么都没做」的情况由增强器
@@ -674,6 +928,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     )
                     .listener(
                         onError = { _, _ ->
+                            coilRequestDisposable = null
                             onImageLoadError(null)
                             // Komiho (2026-10-13): 失败也要回执——否则 holder 的补算在飞标记
                             // 永远不释放，之后真需要补算时会被自己挡住。
@@ -691,7 +946,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     .cropBordersAggressive(config.cropBordersAggressive)
                     .crossfade(false)
                     .build()
-                    .let(context.imageLoader::enqueue)
+                cancelPendingCoilRequest()
+                coilRequestDisposable = context.imageLoader.enqueue(request)
             }
             else -> {
                 throw IllegalArgumentException("Not implemented for class ${data::class.simpleName}")
@@ -792,6 +1048,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
         val zoomDuration: Int,
         val minimumScaleType: Int = SCALE_TYPE_CENTER_INSIDE,
         val cropBorders: Boolean = false,
+        /** Komiho: 分镜模式开启时禁用横页自动放大，避免和分镜聚焦抢缩放。 */
+        val panelReading: Boolean = false,
         // Komiho: 深度裁剪边缘；单独为 true 无效果，解码器按 cropBorders && cropBordersAggressive 消费。
         val cropBordersAggressive: Boolean = false,
         val zoomStartPosition: ZoomStartPosition = ZoomStartPosition.CENTER,
@@ -813,6 +1071,15 @@ open class ReaderPageImageView @JvmOverloads constructor(
 }
 
 private const val MAX_ZOOM_SCALE = 5F
+
+/** 分镜模式的最大自动聚焦倍数（相对整页 fit 比例）。 */
+private const val PANEL_MAX_ZOOM_SCALE = 10F
+
+/** 分镜聚焦动画时长。 */
+private const val PANEL_FOCUS_DURATION_MS = 280L
+
+/** 分镜取景保留边距：可用区域占视图的比例。 */
+private const val PANEL_FOCUS_PADDING = 0.92F
 
 /**
  * 「跨页扫描」的宽高比区间。
@@ -850,3 +1117,27 @@ internal fun isStandardImageStream(source: BufferedSource): Boolean {
         false
     }
 }
+
+/**
+ * Komiho: engine tag for the badge. CPU 档（Lanczos3 / Catmull-Rom）本身就是 CPU，直接标
+ * `CPU OK`；AI 档要看原生侧真正跑的是哪台引擎 —— 见 [Waifu2x.engineFor]。
+ *
+ * 2026-09-19：按**页号**取引擎，而不是读全局 `lastEngine`。增强是并发跑的（预取 + 当前页），
+ * 全局槽会被别的页覆盖 —— 曾出现「明明跑的是 NPU，角标却显示 CPU OK」。
+ */
+internal fun enhancementEngineLabel(pageIndex: Int): String =
+    when (Injekt.get<ReaderPreferences>().enhancementMode.get()) {
+        // CPU resampler modes (2 = Lanczos3, 3 = Catmull-Rom) never touch the native engines.
+        2, 3 -> "CPU OK"
+        else -> when (Waifu2x.engineFor(pageIndex)) {
+            // 骁龙 HTP 与 MTK APU 都算 NPU —— 两者都已校验「全量委托」，不会把 CPU 回退
+            // 标成 NPU（见 QNN/LiteRT 的初始化分支）。
+            Waifu2x.EngineKind.QNN_HTP -> "NPU OK"
+            Waifu2x.EngineKind.LITERT_NPU -> "NPU OK"
+            Waifu2x.EngineKind.NCNN_VULKAN -> "GPU OK"
+            // Komiho (2026-10-25): NONE 不再表示「CPU 兜底」—— 那条路径已删除。
+            // 它现在只表示「本页没有 AI 结果」，此时 `success` 必为 false、角标走
+            // 「跳过」文案，这里的值只是兜底，不再冒充 CPU 完成。
+            Waifu2x.EngineKind.NONE -> "SKIP"
+        }
+    }

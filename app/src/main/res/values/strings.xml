@@ -188,7 +188,7 @@
     <string name="settings_auto_check_update">启动时自动检查更新</string>
     <string name="settings_auto_check_update_summary">默认关闭；开启后每次启动会联网检查新版本</string>
     <string name="about_changelog">更新日志</string>
-    <string name="about_source_code">源代码</string>
+    <string name="about_source_code">项目主页</string>
     <string name="about_feedback">问题建议反馈</string>
     <string name="feedback_dialog_title">选择反馈渠道</string>
     <string name="feedback_github">GitHub Issue</string>

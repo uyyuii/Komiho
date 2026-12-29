@@ -46,8 +46,9 @@ data class Cloud115Resolved(
  *
  *  1. **认证与地址**：URL 不是章节里写死的，而是首次打开时用 `pickCode` 现取直链
  *     （115 直链有时效，绝不落库）；请求头由 [resolve] 返回（UA + 可选 Cookie）。
- *  2. **直链失效**：403 / 中途断流时重新取链一次再重试（最多 [MAX_REAUTH_RETRIES] 次），
- *     不把过期直链的失败当成数据错误。
+ *  2. **失败分类**：403/401 是 115 的风控/访问上限（并发连接超限或频控），重取直链无意义
+ *     且会加重风控，直接失败并提示用户；只有中途断流/超时（网络问题）才重取直链重试
+ *     （最多 [MAX_REAUTH_RETRIES] 次）。
  *  3. **指纹**：优先用列表接口给的 `size:sha1` 前 8 位（比 Last-Modified 可靠），
  *     拿不到才回落到探测出的总大小 —— 页缓存的失效判定依赖它。
  *
@@ -212,11 +213,13 @@ class Cloud115RandomAccessSource(
         val call = client.newCall(newRequestBuilder().header("Range", "bytes=0-0").build())
         currentCall = call
         try {
-            call.execute().use { resp ->
-                if (resp.code != 206) {
-                    -1L
-                } else {
-                    resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L
+            Cloud115LinkGate.withConnection {
+                call.execute().use { resp ->
+                    if (resp.code != 206) {
+                        -1L
+                    } else {
+                        resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L
+                    }
                 }
             }
         } finally {
@@ -253,45 +256,47 @@ class Cloud115RandomAccessSource(
             val call = client.newCall(newRequestBuilder().header("Range", "bytes=0-0").build())
             currentCall = call
             try {
-                call.execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IOException("115 探测失败 HTTP ${resp.code}（$pickCode）")
-                    }
-                    if (resp.code == 206) {
-                        total = resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
-                            ?: throw IOException("115 未返回 Content-Range（$pickCode）")
-                        remoteFingerprint = fingerprintHint ?: "$total:"
-                    } else {
-                        // 不支持 Range（理论上 115 不会这样）：整本落盘后本地随机读，功能不崩。
-                        val dir = fallbackCacheDir
-                            ?: throw IOException("115 直链不支持 Range，且未提供回退缓存目录")
-                        dir.mkdirs()
-                        val file = fallbackFile(dir, ext)
-                        val tmp = File(dir, file.name + ".part")
-                        val totalLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                        // 不支持 Range ⇒ 只能整本下载，同样要过大文件确认。
-                        if (!RemoteFallbackGate.requestApproval(displayName, totalLen)) {
-                            fallbackDeclined = true
-                            throw RemoteFallbackDeclined(displayName)
+                Cloud115LinkGate.withConnection {
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IOException("115 探测失败 HTTP ${resp.code}（$pickCode）")
                         }
-                        try {
-                            resp.body?.byteStream()?.use { input ->
-                                tmp.outputStream().use { output ->
-                                    copyWithProgress(input, output, totalLen) { p -> onProgress?.invoke(p) }
-                                }
-                            } ?: throw IOException("115 空响应体（$pickCode）")
-                        } catch (e: Throwable) {
-                            tmp.delete()
-                            throw e
+                        if (resp.code == 206) {
+                            total = resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                                ?: throw IOException("115 未返回 Content-Range（$pickCode）")
+                            remoteFingerprint = fingerprintHint ?: "$total:"
+                        } else {
+                            // 不支持 Range（理论上 115 不会这样）：整本落盘后本地随机读，功能不崩。
+                            val dir = fallbackCacheDir
+                                ?: throw IOException("115 直链不支持 Range，且未提供回退缓存目录")
+                            dir.mkdirs()
+                            val file = fallbackFile(dir, ext)
+                            val tmp = File(dir, file.name + ".part")
+                            val totalLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                            // 不支持 Range ⇒ 只能整本下载，同样要过大文件确认。
+                            if (!RemoteFallbackGate.requestApproval(displayName, totalLen)) {
+                                fallbackDeclined = true
+                                throw RemoteFallbackDeclined(displayName)
+                            }
+                            try {
+                                resp.body?.byteStream()?.use { input ->
+                                    tmp.outputStream().use { output ->
+                                        copyWithProgress(input, output, totalLen) { p -> onProgress?.invoke(p) }
+                                    }
+                                } ?: throw IOException("115 空响应体（$pickCode）")
+                            } catch (e: Throwable) {
+                                tmp.delete()
+                                throw e
+                            }
+                            if (file.exists()) file.delete()
+                            if (!tmp.renameTo(file)) {
+                                tmp.delete()
+                                throw IOException("115 整本缓存落盘失败: ${file.name}")
+                            }
+                            fallback = LocalRandomAccessSource(file)
+                            total = file.length()
+                            remoteFingerprint = fingerprintHint ?: "${file.length()}:"
                         }
-                        if (file.exists()) file.delete()
-                        if (!tmp.renameTo(file)) {
-                            tmp.delete()
-                            throw IOException("115 整本缓存落盘失败: ${file.name}")
-                        }
-                        fallback = LocalRandomAccessSource(file)
-                        total = file.length()
-                        remoteFingerprint = fingerprintHint ?: "${file.length()}:"
                     }
                 }
             } finally {
@@ -321,16 +326,18 @@ class Cloud115RandomAccessSource(
         val call = client.newCall(newRequestBuilder().build())
         currentCall = call
         try {
-            call.execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IOException("115 下载失败 HTTP ${resp.code}（$pickCode）")
-                }
-                val totalLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                resp.body?.byteStream()?.use { input ->
-                    tmp.outputStream().use { output ->
-                        copyWithProgress(input, output, totalLen) { p -> onProgress?.invoke(p) }
+            Cloud115LinkGate.withConnection {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IOException("115 下载失败 HTTP ${resp.code}（$pickCode）")
                     }
-                } ?: throw IOException("115 空响应体（$pickCode）")
+                    val totalLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    resp.body?.byteStream()?.use { input ->
+                        tmp.outputStream().use { output ->
+                            copyWithProgress(input, output, totalLen) { p -> onProgress?.invoke(p) }
+                        }
+                    } ?: throw IOException("115 空响应体（$pickCode）")
+                }
             }
         } catch (e: Throwable) {
             // 取消/失败都要删半包：文件名命中的判据是「存在且长度 > 0」，
@@ -382,7 +389,8 @@ class Cloud115RandomAccessSource(
 
     /**
      * Range 读取 [start]..[endInclusive]（闭区间）。416 视作越界返回空。
-     * 403/断流视为直链失效：清掉当前直链、重新取一次再重试（最多 [MAX_REAUTH_RETRIES] 次）。
+     * 403/401 是 115 风控（重取直链无意义且会加重），直接失败；
+     * 只有断流/超时（IOException）才清直链重取重试（最多 [MAX_REAUTH_RETRIES] 次）。
      */
     private fun rangeGetWithReauth(start: Long, endInclusive: Long): ByteArray {
         var attempt = 0
@@ -392,40 +400,42 @@ class Cloud115RandomAccessSource(
             } catch (e: Cloud115AuthFailure) {
                 // 授权类失败重试无意义：needsReauth 时上层要引导重新取令牌，否则也只是白打刷新接口。
                 throw e
-            } catch (e: Cloud115UrlExpired) {
-                if (attempt++ >= MAX_REAUTH_RETRIES) {
-                    throw IOException("115 直链拒绝访问（$pickCode）：${e.message}", e)
-                }
+            } catch (e: Cloud115RateLimited) {
+                // 115 风控/访问上限：重取直链改变不了频控状态，直接失败把可读原因交给上层。
+                throw e
             } catch (e: IOException) {
-                // 断流/超时也按「直链可能失效」处理：重取一次再试，仍失败才把异常交给上层。
+                // 仅断流/超时按「连接可能坏了」处理：重取一次再试，仍失败才交给上层。
                 if (attempt++ >= MAX_REAUTH_RETRIES) throw e
             }
             invalidateUrl()
         }
     }
 
-    /** 单次 Range 请求。403/401 抛 [Cloud115UrlExpired]，让外层重取直链。 */
+    /** 单次 Range 请求。403/401 抛 [Cloud115RateLimited]（风控，不重取）；其余失败按 IOException。 */
     private fun rangeGetOnce(start: Long, endInclusive: Long): ByteArray {
         val call = client.newCall(
             newRequestBuilder().header("Range", "bytes=$start-$endInclusive").build(),
         )
         currentCall = call
         try {
-            call.execute().use { resp ->
-                if (resp.code == 416) return ByteArray(0)
-                if (resp.code == 403 || resp.code == 401) {
-                    throw Cloud115UrlExpired("HTTP ${resp.code}")
+            return Cloud115LinkGate.withConnection {
+                call.execute().use { resp ->
+                    if (resp.code == 416) return@withConnection ByteArray(0)
+                    if (resp.code == 403 || resp.code == 401) {
+                        throw Cloud115RateLimited(resp.code)
+                    }
+                    if (!resp.isSuccessful) throw IOException("115 HTTP ${resp.code}（$pickCode）")
+                    return@withConnection resp.body?.bytes() ?: throw IOException("115 空响应体（$pickCode）")
                 }
-                if (!resp.isSuccessful) throw IOException("115 HTTP ${resp.code}（$pickCode）")
-                return resp.body?.bytes() ?: throw IOException("115 空响应体（$pickCode）")
             }
         } finally {
             currentCall = null
         }
     }
 
-    /** 直链失效的内部信号（不对外暴露，避免上层把它当数据错误）。 */
-    private class Cloud115UrlExpired(message: String) : IOException(message)
+    /** 115 风控/访问上限（HTTP 403/401）：重取直链无意义，直接失败。 */
+    private class Cloud115RateLimited(code: Int) :
+        IOException("115 触发风控（HTTP $code），请稍后再试")
 
     private fun invalidateUrl() {
         synchronized(lock) {

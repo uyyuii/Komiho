@@ -33,6 +33,8 @@ internal object LiteRtNative {
 
     private external fun nativeVersion(): String
 
+    private external fun nativeGetLogs(): String?
+
     private external fun nativeProbeRuntime(): Boolean
 
     private external fun nativeInitialize(
@@ -52,9 +54,9 @@ internal object LiteRtNative {
 
     private external fun nativeTileSize(): Int
 
-    private external fun nativeProcess(rgba: ByteArray, width: Int, height: Int): ByteArray?
+    private external fun nativeProcess(rgba: ByteArray, width: Int, height: Int, timingOut: LongArray?): ByteArray?
 
-    private external fun nativeProcessBitmap(bitmap: Bitmap): Bitmap?
+    private external fun nativeProcessBitmap(bitmap: Bitmap, timingOut: LongArray?): Bitmap?
 
     private external fun nativeGetProgress(): Int
 
@@ -74,6 +76,12 @@ internal object LiteRtNative {
     fun version(): String? = if (isLoaded) runCatching { nativeVersion() }.getOrNull() else null
 
     /**
+     * 原生日志环文本（`<epochMillis>|<level>|<tag>|<message>` 每行一条）。
+     * 由 [Waifu2x.nativeLogs] 合并进导出诊断日志，格式与 waifu2x-jni 的 native log ring 一致。
+     */
+    fun logs(): String = if (!isLoaded) "" else runCatching { nativeGetLogs().orEmpty() }.getOrDefault("")
+
+    /**
      * 三个运行时库是否都随包存在且可 open。
      * ⚠️ `true` ≠ NPU 可用——真正的判定是 [initialize] 成功 + [isNpuActive]。
      */
@@ -81,7 +89,7 @@ internal object LiteRtNative {
         isLoaded && runCatching { nativeProbeRuntime() }.getOrDefault(false)
 
     /**
-     * 是否联发科平台（宽口径：与上游同标准）。
+     * 是否联发科平台（宽口径：只看厂商/平台名；具体代际由 [isSupportedSoc] 黑名单把关）。
      *
      * 只看厂商/平台名，**不做芯片级白名单** —— 真正的能力由 native 的全量委托校验兜底，
      * 判定过宽只会多花一次「首次编译后失败」的代价（失败会被上层记忆，不重复尝试）。
@@ -100,6 +108,52 @@ internal object LiteRtNative {
         val mtBoard = Regex("^mt\\d", RegexOption.IGNORE_CASE)
         return mtBoard.containsMatchIn(Build.HARDWARE) || mtBoard.containsMatchIn(Build.BOARD)
     }
+
+    /**
+     * 当前 LiteRT/NeuroPilot（含随包 MediaTek 编译器插件）**明确屏蔽**的 MTK SoC。
+     *
+     *  - MT6995（天玑 9600 / 9600 Pro，NPU 1090）：不在任何 LiteRT/NeuroPilot 官方支持列表或插件
+     *    SoC 表里；实测编译时厂商 `libmvpu_runtime_31.so` 的编译线程直接
+     *    `std::out_of_range (map::at)` → SIGABRT，应用无法捕获，必须在进入 native 之前拦住。
+     *
+     * 其余 MTK SoC 一律放开（能不能跑取决于厂商固件里的 NeuroPilot / NPU 驱动，失败时由
+     * 编译超时/失败记忆与 Vulkan 回落兜底）：包括官方列表里的 MT6993（天玑 9500，NPU 990；
+     * Google LiteRT 文档里把 9500 写成 MT6990，是笔误，源码与插件 SoC 表都是 mt6993）——
+     * 实测 OPPO 9500 可正常编译运行，荣耀 9500 会崩溃，不再按 SoC 或系统版本做额外限制。
+     * （含 MT6881/MT6891 等不在官方 AOT SoC 表里、但 JIT 实际能正常编译运行的型号 ——
+     * 所以这里用黑名单而不是白名单。）
+     */
+    private val blockedMtkSocs = setOf("MT6995")
+
+    private val mtkSocRegex = Regex("MT\\d{4}")
+
+    /** Google LiteRT 文档把天玑 9500 写成 MT6990（笔误），源码/插件统一用 MT6993。 */
+    private fun canonicalSoc(raw: String): String = if (raw == "MT6990") "MT6993" else raw
+
+    /** 规范化的 SoC 型号（如 `MT6991`）；取不到时返回空串。 */
+    fun socModel(): String {
+        val parts = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) parts += Build.SOC_MODEL
+        parts += Build.HARDWARE
+        parts += Build.BOARD
+        val raw = parts.joinToString(" ").uppercase()
+        return canonicalSoc(mtkSocRegex.find(raw)?.value.orEmpty())
+    }
+
+    /** 是否属于这套 LiteRT 运行时能可靠工作的 MTK 平台（排除新架构黑名单）。 */
+    fun isSupportedSoc(): Boolean {
+        if (!isMtkDevice()) return false
+        val soc = socModel()
+        // 取不到 SoC 型号时沿用旧行为（宁可让 native 的全量委托校验兜底，也不误伤老机型）。
+        if (soc.isEmpty()) return true
+        if (soc in blockedMtkSocs) return false
+        return true
+    }
+
+    fun socDescription(): String = socModel().ifEmpty { "unknown" }
+
+    /** 设备是否被明确列入黑名单（9600 / 9600 Pro MT6995），用于 UI 隐藏与日志说明。 */
+    fun isBlockedNewArchSoc(): Boolean = isMtkDevice() && socModel() in blockedMtkSocs
 
     /**
      * 初始化引擎（NPU 模式下会**同步编译**模型，首次可达数十秒 —— 必须放在 IO 线程）。
@@ -140,15 +194,18 @@ internal object LiteRtNative {
      *
      * 只给自检/工具用；阅读器生产路径走 [processBitmap]（省一次上百 MB 的字节数组）。
      */
-    fun process(rgba: ByteArray, width: Int, height: Int): ByteArray? =
-        if (!isLoaded) null else runCatching { nativeProcess(rgba, width, height) }.getOrNull()
+    fun process(rgba: ByteArray, width: Int, height: Int, timingOut: LongArray? = null): ByteArray? =
+        if (!isLoaded) null else runCatching { nativeProcess(rgba, width, height, timingOut) }.getOrNull()
 
     /**
      * 生产路径：Bitmap 进 / Bitmap 出（native 侧逐行拷贝，避开大页的额外内存峰值）。
      * 失败/被中止返回 null，原因见 [lastError]。
+     *
+     * [timingOut] 非空时由 native 写入**本次调用**的耗时（`[0]=total_ms, [1]=inference_ms`，
+     * 失败/中止为 -1）；避免事后读共享的 `lastInferenceMs()`（读锁会阻塞后续推理并串号）。
      */
-    fun processBitmap(bitmap: Bitmap): Bitmap? =
-        if (!isLoaded) null else runCatching { nativeProcessBitmap(bitmap) }.getOrNull()
+    fun processBitmap(bitmap: Bitmap, timingOut: LongArray? = null): Bitmap? =
+        if (!isLoaded) null else runCatching { nativeProcessBitmap(bitmap, timingOut) }.getOrNull()
 
     fun progress(): Int = if (isLoaded) runCatching { nativeGetProgress() }.getOrDefault(0) else 0
 
